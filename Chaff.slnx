@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Chaff.Analyzers/Chaff.Analyzers.csproj" />
+    <Project Path="src/Chaff.CodeFixes/Chaff.CodeFixes.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Chaff.Tests/Chaff.Tests.csproj" />
+  </Folder>
+</Solution>
