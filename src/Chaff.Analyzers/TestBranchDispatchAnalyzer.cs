@@ -17,12 +17,22 @@ public sealed class TestBranchDispatchAnalyzer : DiagnosticAnalyzer
     private static readonly DiagnosticDescriptor Rule = new(
         DiagnosticId,
         title: "Switch or branch dispatch in parameterized test",
-        messageFormat: "Parameterized test '{0}' branches on parameter '{1}'; split distinct scenarios into separate tests instead of dispatching on a parameter",
+        messageFormat: "Parameterized test '{0}' branches on parameter '{1}'; {2}",
         category: "Chaff.Testing",
         defaultSeverity: DiagnosticSeverity.Info,
         isEnabledByDefault: true,
         helpLinkUri: HelpLinks.For(DiagnosticId),
-        description: "A parameterized test that switches or branches on a string or integral parameter hides unrelated test cases behind one theory.");
+        description: "A parameterized test that switches or branches on a string or integral parameter hides unrelated test cases behind one theory. " +
+            "Reported once per test method. A switch that only looks up a value says to put the value in the data row; a switch inside an assertion says to add an expected-value column.");
+
+    private const string SplitAdvice = "split distinct scenarios into separate tests, or pass the action itself as MemberData when one rule is proven across several calls";
+    private const string ValueLookupAdvice = "the switch only looks up a value: put the value in the data row instead";
+    private const string ExpectedValueAdvice = "the expected value is computed by a switch: add an expected-value column to the data row instead";
+
+    private static readonly ImmutableHashSet<string> AssertionMethods = ImmutableHashSet.Create(
+        StringComparer.Ordinal,
+        "Be", "BeEquivalentTo", "BeSameAs", "Equal", "StrictEqual", "Equivalent", "AreEqual", "AreSame", "That",
+        "EqualTo", "Contain", "ContainKey", "HaveCount", "Match", "BeOfType");
 
     private static readonly ImmutableHashSet<string> ParameterizedTestAttributes = ImmutableHashSet.Create(
         StringComparer.Ordinal,
@@ -64,6 +74,16 @@ public sealed class TestBranchDispatchAnalyzer : DiagnosticAnalyzer
         if (eligibleParams.Count == 0)
             return;
 
+        // One report per method, at its first dispatch. A real dispatch outranks a value lookup or an expected-value
+        // switch, since splitting the test is then the advice that matters.
+        (SyntaxToken Keyword, IParameterSymbol Parameter, string Advice, int Rank)? best = null;
+        void Consider(SyntaxToken keyword, IParameterSymbol parameter, string advice)
+        {
+            var rank = advice == SplitAdvice ? 0 : 1;
+            if (best is null || rank < best.Value.Rank)
+                best = (keyword, parameter, advice, rank);
+        }
+
         SyntaxNode root = (SyntaxNode?)method.Body ?? method.ExpressionBody!;
         foreach (var node in root.DescendantNodes())
         {
@@ -71,28 +91,80 @@ public sealed class TestBranchDispatchAnalyzer : DiagnosticAnalyzer
             {
                 case SwitchStatementSyntax switchStmt:
                     if (TryGetEligibleParameter(context.SemanticModel, switchStmt.Expression, eligibleParams, context.CancellationToken, out var switchParam))
-                    {
-                        context.ReportDiagnostic(Diagnostic.Create(Rule, switchStmt.SwitchKeyword.GetLocation(), symbol.Name, switchParam.Name));
-                    }
+                        Consider(switchStmt.SwitchKeyword, switchParam, SplitAdvice);
 
                     break;
 
                 case SwitchExpressionSyntax switchExpr:
                     if (TryGetEligibleParameter(context.SemanticModel, switchExpr.GoverningExpression, eligibleParams, context.CancellationToken, out var exprParam))
-                    {
-                        context.ReportDiagnostic(Diagnostic.Create(Rule, switchExpr.SwitchKeyword.GetLocation(), symbol.Name, exprParam.Name));
-                    }
+                        Consider(switchExpr.SwitchKeyword, exprParam, SwitchExpressionAdvice(context.SemanticModel, switchExpr, context.CancellationToken));
 
                     break;
 
                 case IfStatementSyntax ifStmt when ifStmt.Parent is not ElseClauseSyntax:
                     if (TryGetIfChainDispatchParameter(context.SemanticModel, ifStmt, eligibleParams, context.CancellationToken, out var ifParam))
-                    {
-                        context.ReportDiagnostic(Diagnostic.Create(Rule, ifStmt.IfKeyword.GetLocation(), symbol.Name, ifParam.Name));
-                    }
+                        Consider(ifStmt.IfKeyword, ifParam, SplitAdvice);
 
                     break;
             }
+        }
+
+        if (best is { } found)
+            context.ReportDiagnostic(Diagnostic.Create(Rule, found.Keyword.GetLocation(), symbol.Name, found.Parameter.Name, found.Advice));
+    }
+
+    private static string SwitchExpressionAdvice(SemanticModel model, SwitchExpressionSyntax switchExpr, System.Threading.CancellationToken ct)
+    {
+        if (IsAssertionArgument(switchExpr))
+            return ExpectedValueAdvice;
+
+        foreach (var arm in switchExpr.Arms)
+        {
+            if (!IsPlainValue(model, arm.Expression, ct))
+                return SplitAdvice;
+        }
+
+        return ValueLookupAdvice;
+    }
+
+    /// <summary><c>x.Should().Be(p switch { ... })</c> or <c>Assert.Equal(p switch { ... }, x)</c>.</summary>
+    private static bool IsAssertionArgument(SwitchExpressionSyntax switchExpr)
+    {
+        SyntaxNode current = switchExpr;
+        while (current.Parent is ParenthesizedExpressionSyntax or CastExpressionSyntax)
+            current = current.Parent;
+
+        if (current.Parent is not ArgumentSyntax { Parent: ArgumentListSyntax { Parent: InvocationExpressionSyntax invocation } })
+            return false;
+
+        var name = invocation.Expression switch
+        {
+            MemberAccessExpressionSyntax member => member.Name.Identifier.ValueText,
+            SimpleNameSyntax simple => simple.Identifier.ValueText,
+            _ => null,
+        };
+        return name is not null && AssertionMethods.Contains(name);
+    }
+
+    /// <summary>A literal, a constant, <c>null</c>/<c>default</c>, a plain <c>new T(...)</c> of plain values, or a throw.</summary>
+    private static bool IsPlainValue(SemanticModel model, ExpressionSyntax expression, System.Threading.CancellationToken ct)
+    {
+        expression = UnwrapParens(expression);
+        switch (expression)
+        {
+            case ThrowExpressionSyntax:
+            case LiteralExpressionSyntax:
+            case DefaultExpressionSyntax:
+                return true;
+            case InterpolatedStringExpressionSyntax interpolated:
+                return interpolated.Contents.OfType<InterpolationSyntax>().All(i => IsPlainValue(model, i.Expression, ct));
+            case BaseObjectCreationExpressionSyntax creation:
+                return creation.Initializer is null
+                    && (creation.ArgumentList is null || creation.ArgumentList.Arguments.All(a => IsPlainValue(model, a.Expression, ct)));
+            case PrefixUnaryExpressionSyntax or MemberAccessExpressionSyntax or IdentifierNameSyntax or BinaryExpressionSyntax:
+                return model.GetConstantValue(expression, ct).HasValue;
+            default:
+                return false;
         }
     }
 

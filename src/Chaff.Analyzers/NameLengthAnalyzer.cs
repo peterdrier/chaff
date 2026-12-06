@@ -40,6 +40,11 @@ public sealed class NameLengthAnalyzer : DiagnosticAnalyzer
         "Acquire", "Replace", "Append", "Collect", "Schedule", "Notify", "Queue", "Wrap", "Unwrap", "Encrypt", "Decrypt",
         "Serialize", "Deserialize", "Compress", "Decompress", "Hash", "Sign", "Resolve", "Refund", "Charge", "Pay");
 
+    private static readonly ImmutableHashSet<string> BaselineFileNames = ImmutableHashSet.Create(
+        StringComparer.OrdinalIgnoreCase,
+        "ChaffNameBaseline.txt",
+        "NameBaseline.txt");
+
     private static readonly ImmutableHashSet<string> TestAttributes = ImmutableHashSet.Create(
         StringComparer.Ordinal,
         "FactAttribute",
@@ -55,13 +60,44 @@ public sealed class NameLengthAnalyzer : DiagnosticAnalyzer
     {
         context.ConfigureGeneratedCodeAnalysis(GeneratedCodeAnalysisFlags.None);
         context.EnableConcurrentExecution();
-        context.RegisterSymbolAction(AnalyzeMethod, SymbolKind.Method);
+        context.RegisterCompilationStartAction(start =>
+        {
+            var baseline = ReadBaseline(start.Options.AdditionalFiles, start.CancellationToken);
+            start.RegisterSymbolAction(c => AnalyzeMethod(c, baseline), SymbolKind.Method);
+        });
     }
 
-    private static void AnalyzeMethod(SymbolAnalysisContext context)
+    /// <summary>
+    /// Names already accepted as debt, one fully qualified <c>Namespace.Type.Method</c> per line, <c>#</c> for comments.
+    /// Read from an AdditionalFile named <c>ChaffNameBaseline.txt</c>, or <c>NameBaseline.txt</c> (the same format Humans' HUM0042/43 use).
+    /// </summary>
+    private static HashSet<string> ReadBaseline(ImmutableArray<AdditionalText> files, System.Threading.CancellationToken ct)
+    {
+        var entries = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var file in files)
+        {
+            var fileName = System.IO.Path.GetFileName(file.Path);
+            if (!BaselineFileNames.Contains(fileName) || file.GetText(ct) is not { } text)
+                continue;
+
+            foreach (var line in text.Lines)
+            {
+                var value = line.ToString().Trim();
+                if (value.Length > 0 && value[0] != '#')
+                    entries.Add(value);
+            }
+        }
+
+        return entries;
+    }
+
+    private static void AnalyzeMethod(SymbolAnalysisContext context, HashSet<string> baseline)
     {
         var method = (IMethodSymbol)context.Symbol;
         if (!IsOwnDeclaration(method))
+            return;
+
+        if (baseline.Count > 0 && baseline.Contains(method.ContainingType.ToDisplayString() + "." + method.Name))
             return;
 
         var location = method.Locations[0];

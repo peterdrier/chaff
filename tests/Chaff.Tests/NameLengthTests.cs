@@ -143,6 +143,39 @@ public class NameLengthTests
         return test.RunAsync();
     }
 
+    [Theory]
+    [InlineData("/ChaffNameBaseline.txt")]
+    [InlineData("/tests/NameBaseline.txt")]
+    public Task BaselinedNames_AreNotReported(string baselinePath)
+    {
+        var test = Test("""
+            namespace Shop.Orders
+            {
+                public class OrderService
+                {
+                    public void ValidateAndSave() { }
+                    public void LoadAllActiveCustomerOrdersForCurrentQuarterAsync() { }
+                    public void [|PersistAndNotify|]() { }
+                }
+            }
+
+            public class Global
+            {
+                public void CheckAndRetry() { }
+            }
+            """);
+        test.TestState.AdditionalFiles.Add((
+            baselinePath,
+            """
+            # accepted debt
+            Shop.Orders.OrderService.ValidateAndSave
+            Shop.Orders.OrderService.LoadAllActiveCustomerOrdersForCurrentQuarterAsync
+            Global.CheckAndRetry
+            OrderService.PersistAndNotify
+            """));
+        return test.RunAsync();
+    }
+
     private static CSharpCodeFixTest<NameLengthAnalyzer, EmptyCodeFixProvider, DefaultVerifier> Test(string source) =>
         new() { TestCode = source };
 }

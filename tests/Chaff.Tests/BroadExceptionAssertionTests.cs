@@ -89,6 +89,38 @@ public class BroadExceptionAssertionTests
         }
         """).RunAsync();
 
+    [Fact]
+    public Task InjectedException_GetsSameInstanceAdvice()
+    {
+        var test = Test(Stubs + """
+            public interface IRepo { Task ProvisionAsync(); }
+            public static class StubExt { public static void ThrowsAsync(this Task call, Exception ex) { } }
+
+            public class ProvisionTests
+            {
+                public async Task Provision_RollsBack(IRepo repo)
+                {
+                    repo.ProvisionAsync().ThrowsAsync(new InvalidOperationException("db down"));
+                    Func<Task> act = () => repo.ProvisionAsync();
+                    await {|#0:act.Should().ThrowAsync<InvalidOperationException>()|};
+                }
+
+                public void Other()
+                {
+                    Action act = () => { };
+                    {|#1:Assert.Throws<InvalidOperationException>(act)|};
+                }
+            }
+            """);
+        test.ExpectedDiagnostics.Add(new DiagnosticResult(BroadExceptionAssertionAnalyzer.DiagnosticId, Microsoft.CodeAnalysis.DiagnosticSeverity.Info)
+            .WithLocation(0)
+            .WithArguments("InvalidOperationException", "this test injects that exception, so assert it is the same instance (.Which.Should().BeSameAs(injected)) or check its message (.WithMessage(...))"));
+        test.ExpectedDiagnostics.Add(new DiagnosticResult(BroadExceptionAssertionAnalyzer.DiagnosticId, Microsoft.CodeAnalysis.DiagnosticSeverity.Info)
+            .WithLocation(1)
+            .WithArguments("InvalidOperationException", "assert on the exception message, parameter name, or inner exception as well"));
+        return test.RunAsync();
+    }
+
     private static CSharpCodeFixTest<BroadExceptionAssertionAnalyzer, EmptyCodeFixProvider, DefaultVerifier> Test(string source) =>
         new() { TestCode = source };
 }
