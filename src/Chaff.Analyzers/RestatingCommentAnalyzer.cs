@@ -14,6 +14,8 @@ namespace Chaff;
 public sealed class RestatingCommentAnalyzer : DiagnosticAnalyzer
 {
     public const string DiagnosticId = "SLOP0006";
+    public const string AaaDiagnosticId = "SLOP0012";
+    public const string RegionDiagnosticId = "SLOP0013";
 
     private static readonly DiagnosticDescriptor RestatingRule = new(
         DiagnosticId,
@@ -22,7 +24,26 @@ public sealed class RestatingCommentAnalyzer : DiagnosticAnalyzer
         category: "Chaff.Comments",
         defaultSeverity: DiagnosticSeverity.Info,
         isEnabledByDefault: true,
-        description: "A single-line comment that only restates the next statement, a standalone Arrange/Act/Assert label, an ASCII divider banner, or a #region/#endregion directive.");
+        description: "A single-line comment that only restates the next statement, or an ASCII divider banner. " +
+            "Comments of fewer than two content words, and section headings above an if/foreach/while with a multi-statement body, are left alone.");
+
+    private static readonly DiagnosticDescriptor AaaRule = new(
+        AaaDiagnosticId,
+        title: "Arrange/Act/Assert scaffold comment",
+        messageFormat: "{0}",
+        category: "Chaff.Comments",
+        defaultSeverity: DiagnosticSeverity.Info,
+        isEnabledByDefault: true,
+        description: "A standalone `// Arrange`, `// Act` or `// Assert` label. Separate from SLOP0006 because many teams keep these on purpose.");
+
+    private static readonly DiagnosticDescriptor RegionRule = new(
+        RegionDiagnosticId,
+        title: "#region directive",
+        messageFormat: "{0}",
+        category: "Chaff.Comments",
+        defaultSeverity: DiagnosticSeverity.Info,
+        isEnabledByDefault: true,
+        description: "A #region/#endregion pair. The fix removes both directives; a named region keeps its name as a `//` comment.");
 
     private const RegexOptions Options = RegexOptions.Compiled | RegexOptions.CultureInvariant;
 
@@ -44,7 +65,7 @@ public sealed class RestatingCommentAnalyzer : DiagnosticAnalyzer
         "avoid", "prevent", "ensure", "workaround", "must", "cannot", "instead", "otherwise",
         "before", "after", "first", "then", "already", "still", "yet", "always", "or");
 
-    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; } = ImmutableArray.Create(RestatingRule);
+    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; } = ImmutableArray.Create(RestatingRule, AaaRule, RegionRule);
 
     public override void Initialize(AnalysisContext context)
     {
@@ -70,7 +91,7 @@ public sealed class RestatingCommentAnalyzer : DiagnosticAnalyzer
                         ? Location.Create(context.Tree, dir.Span)
                         : trivia.GetLocation();
                     context.ReportDiagnostic(Diagnostic.Create(
-                        RestatingRule,
+                        RegionRule,
                         location,
                         $"Remove '{kind}' scaffold directive"));
                 }
@@ -107,7 +128,7 @@ public sealed class RestatingCommentAnalyzer : DiagnosticAnalyzer
                 if (reportedSpans.Add(trivia.SpanStart))
                 {
                     context.ReportDiagnostic(Diagnostic.Create(
-                        RestatingRule,
+                        AaaRule,
                         trivia.GetLocation(),
                         $"Remove standalone '// {body}' scaffold comment"));
                 }
@@ -136,7 +157,7 @@ public sealed class RestatingCommentAnalyzer : DiagnosticAnalyzer
             if (body.Length == 0 || DirectiveOrMarker.IsMatch(body) || WordTokenizer.ContainsRouteOrUrl(body))
                 continue;
 
-            if (RestatesStatement(body, statement))
+            if (!IsSectionHeading(statement) && RestatesStatement(body, statement))
             {
                 if (reportedSpans.Add(comment.Value.SpanStart))
                 {
@@ -274,7 +295,22 @@ public sealed class RestatingCommentAnalyzer : DiagnosticAnalyzer
                 nonFillerCount++;
         }
 
-        return nonFillerCount > 0;
+        // "// passengers", "// Journey": a one-word label is low value, but not a restatement.
+        return nonFillerCount >= 2;
+    }
+
+    /// <summary>A comment above a compound statement with a multi-statement body labels the body, not the header.</summary>
+    private static bool IsSectionHeading(StatementSyntax statement)
+    {
+        var body = statement switch
+        {
+            IfStatementSyntax s => s.Statement,
+            CommonForEachStatementSyntax s => s.Statement,
+            WhileStatementSyntax s => s.Statement,
+            _ => null,
+        };
+
+        return body is BlockSyntax { Statements.Count: > 1 };
     }
 
     private static void CollectStatementTokens(

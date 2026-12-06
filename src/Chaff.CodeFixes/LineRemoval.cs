@@ -34,11 +34,18 @@ internal static class LineRemoval
     }
 
     /// <summary>
-    /// Removes <paramref name="lineSpans"/> (each a run of whole lines) plus the blank lines that would be left dangling.
+    /// Removes <paramref name="lineSpans"/> (each a run of whole lines) plus the blank lines that would be left dangling,
+    /// and rewrites the lines in <paramref name="replacements"/> (line number to new content).
     /// Only blank lines that are pure trivia are ever removed, never a line inside a string literal.
     /// </summary>
-    public static Document Apply(Document document, SourceText text, SyntaxNode? root, IEnumerable<TextSpan> lineSpans)
+    public static Document Apply(
+        Document document,
+        SourceText text,
+        SyntaxNode? root,
+        IEnumerable<TextSpan> lineSpans,
+        IReadOnlyDictionary<int, string>? replacements = null)
     {
+        replacements ??= new Dictionary<int, string>();
         var removed = new SortedSet<int>();
         foreach (var span in lineSpans)
         {
@@ -51,13 +58,24 @@ internal static class LineRemoval
                 removed.Add(i);
         }
 
-        if (removed.Count == 0)
+        if (removed.Count == 0 && replacements.Count == 0)
             return document;
+
+        // A comment directly followed by a blank line (SA1512) reads as detached from what it labels.
+        foreach (var line in replacements.Keys)
+        {
+            removed.Remove(line);
+            if (line + 1 < text.Lines.Count && !removed.Contains(line + 1) && IsBlank(text, root, line + 1))
+                removed.Add(line + 1);
+        }
 
         CollapseBlankLines(text, root, removed);
 
-        var changes = Runs(removed).Select(run => new TextChange(
-            TextSpan.FromBounds(text.Lines[run.First].Start, text.Lines[run.Last].EndIncludingLineBreak), ""));
+        var changes = Runs(removed)
+            .Select(run => new TextChange(
+                TextSpan.FromBounds(text.Lines[run.First].Start, text.Lines[run.Last].EndIncludingLineBreak), ""))
+            .Concat(replacements.Select(r => new TextChange(text.Lines[r.Key].Span, r.Value)))
+            .OrderBy(c => c.Span.Start);
         return document.WithText(text.WithChanges(changes));
     }
 

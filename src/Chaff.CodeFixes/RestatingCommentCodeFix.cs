@@ -14,12 +14,20 @@ using Microsoft.CodeAnalysis.Text;
 
 namespace Chaff;
 
+/// <summary>
+/// Removes restating comments, divider banners (SLOP0006), Arrange/Act/Assert labels (SLOP0012) and #region pairs (SLOP0013).
+/// A named region keeps its name as a `//` comment so no information is lost, and the blank lines left behind are
+/// collapsed (see <see cref="LineRemoval"/>).
+/// </summary>
 [ExportCodeFixProvider(LanguageNames.CSharp, Name = nameof(RestatingCommentCodeFix)), Shared]
 public sealed class RestatingCommentCodeFix : CodeFixProvider
 {
     private const string Title = "Remove redundant comment or directive";
 
-    public override ImmutableArray<string> FixableDiagnosticIds { get; } = ImmutableArray.Create(RestatingCommentAnalyzer.DiagnosticId);
+    public override ImmutableArray<string> FixableDiagnosticIds { get; } = ImmutableArray.Create(
+        RestatingCommentAnalyzer.DiagnosticId,
+        RestatingCommentAnalyzer.AaaDiagnosticId,
+        RestatingCommentAnalyzer.RegionDiagnosticId);
 
     public override FixAllProvider GetFixAllProvider() => RestatingCommentFixAllProvider.Instance;
 
@@ -30,95 +38,74 @@ public sealed class RestatingCommentCodeFix : CodeFixProvider
 
         foreach (var diagnostic in context.Diagnostics)
         {
-            var spans = GetRemovableLineSpans(root, text, diagnostic);
-            if (spans.Count == 0)
+            var edits = new Edits();
+            if (!AddEdits(root, text, diagnostic, edits))
                 continue;
 
             context.RegisterCodeFix(
                 CodeAction.Create(
                     Title,
-                    _ => Task.FromResult(ApplyRemovals(context.Document, text, spans)),
+                    _ => Task.FromResult(LineRemoval.Apply(context.Document, text, root, edits.Removals, edits.Replacements)),
                     equivalenceKey: Title),
                 diagnostic);
         }
     }
 
-    internal static List<TextSpan> GetRemovableLineSpans(SyntaxNode? root, SourceText text, Diagnostic diagnostic)
+    private sealed class Edits
     {
-        var result = new List<TextSpan>();
+        public List<TextSpan> Removals { get; } = new();
+
+        public Dictionary<int, string> Replacements { get; } = new();
+    }
+
+    private static bool AddEdits(SyntaxNode? root, SourceText text, Diagnostic diagnostic, Edits edits)
+    {
         var span = diagnostic.Location.SourceSpan;
 
-        // If fixing a #region or #endregion directive, also remove its matching partner so no CS1028 is left behind.
-        if (root is not null)
+        if (root?.FindToken(span.Start, findInsideTrivia: true).Parent is DirectiveTriviaSyntax directive
+            && (directive.IsKind(SyntaxKind.RegionDirectiveTrivia) || directive.IsKind(SyntaxKind.EndRegionDirectiveTrivia)))
         {
-            var token = root.FindToken(span.Start, findInsideTrivia: true);
-            if (token.Parent is DirectiveTriviaSyntax directive
-                && (directive.IsKind(SyntaxKind.RegionDirectiveTrivia) || directive.IsKind(SyntaxKind.EndRegionDirectiveTrivia)))
-            {
-                foreach (var related in directive.GetRelatedDirectives())
-                {
-                    if (TryGetExclusiveLineSpan(text, related.Span, out var relatedLine))
-                        result.Add(relatedLine);
-                }
+            // Both directives go together, or the fix would leave CS1028/CS1027 behind.
+            var pair = directive.GetRelatedDirectives();
+            var region = pair.FirstOrDefault(d => d.IsKind(SyntaxKind.RegionDirectiveTrivia));
+            var endRegion = pair.FirstOrDefault(d => d.IsKind(SyntaxKind.EndRegionDirectiveTrivia));
+            if (region is null || endRegion is null
+                || !LineRemoval.TryGetExclusiveLineSpan(text, region.Span, allowDocPrefix: false, out var regionLine)
+                || !LineRemoval.TryGetExclusiveLineSpan(text, endRegion.Span, allowDocPrefix: false, out var endRegionLine))
+                return false;
 
-                if (result.Count > 0)
-                    return result;
-            }
+            var name = Message(region);
+            var endName = Message(endRegion);
+            AddLine(text, regionLine, name, edits);
+            AddLine(text, endRegionLine, endName.Length > 0 && !string.Equals(endName, name, StringComparison.OrdinalIgnoreCase) ? endName : "", edits);
+            return true;
         }
 
-        if (TryGetExclusiveLineSpan(text, span, out var lineSpan))
-            result.Add(lineSpan);
-
-        return result;
-    }
-
-    internal static Document ApplyRemovals(Document document, SourceText text, IEnumerable<TextSpan> spans)
-    {
-        var merged = MergeSpans(spans);
-        if (merged.Count == 0)
-            return document;
-
-        var changes = merged.Select(s => new TextChange(s, ""));
-        return document.WithText(text.WithChanges(changes));
-    }
-
-    private static bool TryGetExclusiveLineSpan(SourceText text, TextSpan span, out TextSpan lineSpan)
-    {
-        lineSpan = default;
-        if (span.Start < 0 || span.End > text.Length)
+        if (!LineRemoval.TryGetExclusiveLineSpan(text, span, allowDocPrefix: false, out var lineSpan))
             return false;
 
-        var first = text.Lines.GetLineFromPosition(span.Start);
-        var last = text.Lines.GetLineFromPosition(span.End);
-
-        var before = text.ToString(TextSpan.FromBounds(first.Start, span.Start));
-        var after = text.ToString(TextSpan.FromBounds(span.End, last.End));
-        if (before.Trim().Length > 0 || after.Trim().Length > 0)
-            return false;
-
-        lineSpan = TextSpan.FromBounds(first.Start, last.EndIncludingLineBreak);
+        edits.Removals.Add(lineSpan);
         return true;
     }
 
-    private static List<TextSpan> MergeSpans(IEnumerable<TextSpan> spans)
+    private static void AddLine(SourceText text, TextSpan lineSpan, string keep, Edits edits)
     {
-        var ordered = spans.OrderBy(s => s.Start).ThenBy(s => s.End).ToList();
-        var merged = new List<TextSpan>(ordered.Count);
-        foreach (var span in ordered)
+        if (keep.Length == 0)
         {
-            if (merged.Count == 0 || span.Start > merged[merged.Count - 1].End)
-            {
-                merged.Add(span);
-            }
-            else
-            {
-                var prev = merged[merged.Count - 1];
-                merged[merged.Count - 1] = TextSpan.FromBounds(prev.Start, Math.Max(prev.End, span.End));
-            }
+            edits.Removals.Add(lineSpan);
+            return;
         }
 
-        return merged;
+        var line = text.Lines.GetLineFromPosition(lineSpan.Start);
+        var content = text.ToString(line.Span);
+        var indent = content.Substring(0, content.Length - content.TrimStart().Length);
+        edits.Replacements[line.LineNumber] = indent + "// " + keep;
     }
+
+    private static string Message(DirectiveTriviaSyntax directive) =>
+        string.Concat(directive.EndOfDirectiveToken.LeadingTrivia
+            .Where(t => t.IsKind(SyntaxKind.PreprocessingMessageTrivia))
+            .Select(t => t.ToString())).Trim();
 
     private sealed class RestatingCommentFixAllProvider : FixAllProvider
     {
@@ -147,7 +134,7 @@ public sealed class RestatingCommentCodeFix : CodeFixProvider
                     ? await fixAllContext.GetDocumentDiagnosticsAsync(fixAllContext.Document).ConfigureAwait(false)
                     : await fixAllContext.GetAllDiagnosticsAsync(project).ConfigureAwait(false);
 
-                foreach (var group in diagnostics.Where(d => d.Id == RestatingCommentAnalyzer.DiagnosticId)
+                foreach (var group in diagnostics.Where(d => fixAllContext.DiagnosticIds.Contains(d.Id))
                     .GroupBy(d => d.Location.SourceTree))
                 {
                     if (group.Key is null)
@@ -159,15 +146,12 @@ public sealed class RestatingCommentCodeFix : CodeFixProvider
 
                     var text = await doc.GetTextAsync(ct).ConfigureAwait(false);
                     var root = await doc.GetSyntaxRootAsync(ct).ConfigureAwait(false);
-                    var spans = new List<TextSpan>();
+                    var edits = new Edits();
                     foreach (var diag in group)
-                        spans.AddRange(GetRemovableLineSpans(root, text, diag));
+                        AddEdits(root, text, diag, edits);
 
-                    if (spans.Count > 0)
-                    {
-                        var updated = ApplyRemovals(doc, text, spans);
-                        solution = updated.Project.Solution;
-                    }
+                    if (edits.Removals.Count > 0 || edits.Replacements.Count > 0)
+                        solution = LineRemoval.Apply(doc, text, root, edits.Removals, edits.Replacements).Project.Solution;
                 }
             }
 
