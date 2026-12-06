@@ -14,7 +14,8 @@ dotnet add package Chaff
 
 | ID | Fix | What it flags |
 |---|---|---|
-| SLOP0001 | yes | A doc comment that is only a `<summary>` restating the member name |
+| SLOP0001 | yes | A `<summary>`, `<param>`, `<typeparam>`, `<returns>` or `<value>` that only restates the name or type it documents |
+| SLOP0002 | yes | An override or interface implementation that rewrites its documentation instead of using `<inheritdoc />` |
 
 Rules report at `suggestion` severity. Raise one in `.editorconfig`:
 
