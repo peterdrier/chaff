@@ -88,10 +88,30 @@ internal static class InheritedDocs
             return false;
 
         var declaration = RedundantDocAnalyzer.DeclarationWords(symbol);
-        var content = Exterior.Replace(block, " ");
-        var prose = Prose(content);
-        return baseTexts.Any(text => !string.IsNullOrWhiteSpace(text)
-            && IsParaphraseOfBase(symbol, declaration, content, prose, Exterior.Replace(text, " ")));
+        var elements = Elements(block).ToList();
+        return elements.Count > 0 && baseTexts.Any(text =>
+        {
+            var baseElements = Elements(text).ToLookup(element => element.Key, element => element.Text);
+            return elements.All(element => baseElements[element.Key].Any(baseElement =>
+                IsParaphraseOfBase(symbol, declaration, element.Text, Prose(element.Text), baseElement)));
+        });
+    }
+
+    private static IEnumerable<(string Key, string Text)> Elements(string block)
+    {
+        foreach (var doc in DocComments.Parse(block))
+        {
+            foreach (var element in doc.Content.OfType<XmlElementSyntax>())
+            {
+                if (element.ContainsDiagnostics || element.StartTag.Name.Prefix is not null)
+                    continue;
+
+                var tag = element.StartTag.Name.LocalName.ValueText;
+                var name = element.StartTag.Attributes.OfType<XmlNameAttributeSyntax>()
+                    .FirstOrDefault()?.Identifier.Identifier.ValueText;
+                yield return (tag + ":" + name, Exterior.Replace(element.ToString(), " "));
+            }
+        }
     }
 
     /// <summary>
@@ -147,7 +167,7 @@ internal static class InheritedDocs
 
     private static bool PreservesOrder(IEnumerable<string> words, IEnumerable<string> baseWords)
     {
-        var sequence = baseWords.ToList();
+        var sequence = baseWords.Where(word => word is not ("a" or "an" or "the")).ToList();
         var shared = new HashSet<string>(sequence, StringComparer.Ordinal);
         var index = 0;
         foreach (var word in words)

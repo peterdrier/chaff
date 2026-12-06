@@ -8,7 +8,7 @@ using Microsoft.CodeAnalysis.Text;
 
 namespace Chaff;
 
-/// <summary>A `///` block as source text. Without /doc the compiler leaves `///` lines as plain comments, so the rules read text, not XML nodes.</summary>
+/// <summary>A `///` block as source text. Without documentation parsing the compiler leaves `///` lines as plain comments.</summary>
 internal readonly struct DocBlock
 {
     public DocBlock(int start, string text)
@@ -30,6 +30,24 @@ internal static class DocComments
     public static IEnumerable<DocumentationCommentTriviaSyntax> Parse(string text) =>
         SyntaxFactory.ParseLeadingTrivia(text + "\n")
             .Select(trivia => trivia.GetStructure()).OfType<DocumentationCommentTriviaSyntax>();
+
+    public static IEnumerable<(DocumentationCommentTriviaSyntax Doc, int Offset)> Parse(DocBlock block, SyntaxNode declaration)
+    {
+        if (declaration.SyntaxTree.Options.DocumentationMode == DocumentationMode.None)
+        {
+            foreach (var doc in Parse(block.Text))
+                yield return (doc, block.Start);
+
+            yield break;
+        }
+
+        foreach (var trivia in declaration.GetLeadingTrivia())
+        {
+            if (trivia.IsKind(SyntaxKind.SingleLineDocumentationCommentTrivia)
+                && trivia.GetStructure() is DocumentationCommentTriviaSyntax doc)
+                yield return (doc, 0);
+        }
+    }
 
     /// <summary>The declarations of <paramref name="symbol"/> that can carry a doc comment of their own.</summary>
     public static IEnumerable<MemberDeclarationSyntax> Declarations(ISymbol symbol, CancellationToken cancellationToken)

@@ -76,6 +76,46 @@ public class RewrittenInheritedDocTests
     }
 
     [Fact]
+    public Task SummaryOrderCannotBorrowWordsFromParameterDocs()
+    {
+        const string source = """
+            public interface ICopier
+            {
+                /// <summary>Copies source to destination.</summary>
+                /// <param name="source">The source path.</param>
+                /// <param name="destination">The output path.</param>
+                void Copy(string source, string destination);
+            }
+
+            public class Copier : ICopier
+            {
+                /// <summary>Copies destination from source path.</summary>
+                public void Copy(string source, string destination) { }
+            }
+            """;
+        return Test(source, source).RunAsync();
+    }
+
+    [Fact]
+    public Task RepeatedArticlesDoNotPreventAParaphraseReport()
+    {
+        const string source = """
+            public interface IRepository
+            {
+                /// <summary>Deletes the entry.</summary>
+                void Delete(int id);
+            }
+
+            public class Repository : IRepository
+            {
+                [|/// <summary>Deletes the entry for the id.</summary>|]
+                public void Delete(int id) { }
+            }
+            """;
+        return Test(source, source).RunAsync();
+    }
+
+    [Fact]
     public Task MultiplePossibleBases_PreventAutomaticReplacement()
     {
         const string source = """
@@ -163,15 +203,13 @@ public class RewrittenInheritedDocTests
     }
 
     [Fact]
-    public Task WordsFromADifferentBaseElement_DoNotCount()
+    public Task RemarksWithoutMatchingBaseElement_AreKept()
     {
-        // A paraphrase, so it is reported; but the fix never replaces a <remarks>, and "cache" comes from the base
-        // <summary>, not from a base <remarks>.
         const string source = Base + """
             public class Repository : Handler, IRepository
             {
-                [|/// <summary>Loads the entry.</summary>
-                /// <remarks>Reads through the cache.</remarks>|]
+                /// <summary>Loads the entry.</summary>
+                /// <remarks>Reads through the cache.</remarks>
                 public string Load() => "";
 
                 public override void Handle() { }

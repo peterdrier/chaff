@@ -72,11 +72,13 @@ public sealed class RedundantDocAnalyzer : DiagnosticAnalyzer
             if (DocComments.Find(declaration, context.CancellationToken) is not { } block)
                 continue;
 
-            var redundantElements = DocComments.Parse(block.Text)
-                .SelectMany(doc => doc.Content.OfType<XmlElementSyntax>())
-                .Where(element => !element.ContainsDiagnostics && element.StartTag.Name.Prefix is null)
-                .Where(element =>
+            var redundantElements = DocComments.Parse(block, declaration)
+                .SelectMany(comment => comment.Doc.Content.OfType<XmlElementSyntax>()
+                    .Select(element => (Element: element, comment.Offset)))
+                .Where(item => !item.Element.ContainsDiagnostics && item.Element.StartTag.Name.Prefix is null)
+                .Where(item =>
                 {
+                    var (element, offset) = item;
                     var tag = element.StartTag.Name.LocalName.ValueText;
                     if (!IsJudgedTag(tag))
                         return false;
@@ -84,7 +86,7 @@ public sealed class RedundantDocAnalyzer : DiagnosticAnalyzer
                     var documentedName = element.StartTag.Attributes.OfType<XmlNameAttributeSyntax>()
                         .FirstOrDefault()?.Identifier.Identifier.ValueText;
                     var bodyStart = element.StartTag.Span.End;
-                    var body = block.Text.Substring(bodyStart, element.EndTag.SpanStart - bodyStart);
+                    var body = block.Text.Substring(bodyStart + offset - block.Start, element.EndTag.SpanStart - bodyStart);
                     return IsRedundant(symbol, tag, documentedName, body, cache);
                 }).ToList();
             if (redundantElements.Count == 0)
@@ -94,9 +96,9 @@ public sealed class RedundantDocAnalyzer : DiagnosticAnalyzer
             if (InheritedDocs.Reports(symbol, block.Text, context.CancellationToken, out _))
                 continue;
 
-            foreach (var element in redundantElements)
+            foreach (var (element, offset) in redundantElements)
             {
-                var span = new TextSpan(block.Start + element.SpanStart, element.Span.Length);
+                var span = new TextSpan(offset + element.SpanStart, element.Span.Length);
                 context.ReportDiagnostic(Diagnostic.Create(
                     Rule,
                     Location.Create(declaration.SyntaxTree, span),

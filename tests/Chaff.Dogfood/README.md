@@ -13,6 +13,5 @@ dotnet build tests/Chaff.Dogfood --no-incremental -p:ErrorLog=dogfood.sarif
 
 Look for `SLOP0001` through `SLOP0014` in the dogfood project's log. The example
 configuration opts into the two disabled rules, SLOP0013 and SLOP0014, at suggestion
-severity. The solution test run also builds this assembly. The tests in
-`tests/Chaff.Tests` assert diagnostics and the remaining fix's exact output.
+severity. The solution test run also builds this assembly. The tests verify which example files report every rule and check the remaining fix's exact output.
 

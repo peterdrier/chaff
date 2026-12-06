@@ -49,7 +49,7 @@ public class RuleDocsTests
         Assert.Equal(new[] { RewrittenInheritedDocAnalyzer.DiagnosticId }, fixableIds);
     }
 
-    private static string RepoRoot()
+    internal static string RepoRoot()
     {
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
         {
