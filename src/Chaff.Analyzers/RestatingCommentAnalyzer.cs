@@ -14,6 +14,8 @@ namespace Chaff;
 public sealed class RestatingCommentAnalyzer : DiagnosticAnalyzer
 {
     public const string DiagnosticId = "SLOP0006";
+    public const string AaaDiagnosticId = "SLOP0012";
+    public const string RegionDiagnosticId = "SLOP0013";
 
     private static readonly DiagnosticDescriptor RestatingRule = new(
         DiagnosticId,
@@ -22,7 +24,31 @@ public sealed class RestatingCommentAnalyzer : DiagnosticAnalyzer
         category: "Chaff.Comments",
         defaultSeverity: DiagnosticSeverity.Info,
         isEnabledByDefault: true,
-        description: "A single-line comment that only restates the next statement, a standalone Arrange/Act/Assert label, an ASCII divider banner, or a #region/#endregion directive.");
+        helpLinkUri: HelpLinks.For(DiagnosticId),
+        description: "A single-line comment that only restates the next statement, or an ASCII divider banner. " +
+            "Comments of fewer than two content words, and section headings above an if/foreach/while with a multi-statement body, are left alone.");
+
+    private static readonly DiagnosticDescriptor AaaRule = new(
+        AaaDiagnosticId,
+        title: "Arrange/Act/Assert scaffold comment",
+        messageFormat: "{0}",
+        category: "Chaff.Comments",
+        defaultSeverity: DiagnosticSeverity.Info,
+        isEnabledByDefault: true,
+        helpLinkUri: HelpLinks.For(AaaDiagnosticId),
+        description: "A standalone `// Arrange`, `// Act` or `// Assert` label. Separate from SLOP0006 because many teams keep these on purpose.");
+
+    private static readonly DiagnosticDescriptor RegionRule = new(
+        RegionDiagnosticId,
+        title: "#region directive",
+        messageFormat: "{0}",
+        category: "Chaff.Comments",
+        defaultSeverity: DiagnosticSeverity.Info,
+        // Off by default: regions are a team convention, and many codebases use them on purpose. Opt in per repo.
+        isEnabledByDefault: false,
+        helpLinkUri: HelpLinks.For(RegionDiagnosticId),
+        description: "A #region/#endregion pair. Disabled by default; enable it with dotnet_diagnostic.SLOP0013.severity. " +
+            "There is no fix: how to restructure a region is the team's call.");
 
     private const RegexOptions Options = RegexOptions.Compiled | RegexOptions.CultureInvariant;
 
@@ -44,7 +70,7 @@ public sealed class RestatingCommentAnalyzer : DiagnosticAnalyzer
         "avoid", "prevent", "ensure", "workaround", "must", "cannot", "instead", "otherwise",
         "before", "after", "first", "then", "already", "still", "yet", "always", "or");
 
-    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; } = ImmutableArray.Create(RestatingRule);
+    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; } = ImmutableArray.Create(RestatingRule, AaaRule, RegionRule);
 
     public override void Initialize(AnalysisContext context)
     {
@@ -58,7 +84,8 @@ public sealed class RestatingCommentAnalyzer : DiagnosticAnalyzer
         var root = context.Tree.GetRoot(context.CancellationToken);
         var reportedSpans = new HashSet<int>();
 
-        // 1. Scaffold trivia anywhere in the tree: #region/#endregion, standalone AAA comments, ASCII dividers.
+        // Scaffold trivia anywhere in the tree (#region/#endregion, standalone AAA comments, ASCII dividers), and
+        // comments restating the statement below them.
         foreach (var trivia in root.DescendantTrivia(descendIntoTrivia: true))
         {
             if (trivia.IsKind(SyntaxKind.RegionDirectiveTrivia) || trivia.IsKind(SyntaxKind.EndRegionDirectiveTrivia))
@@ -70,7 +97,7 @@ public sealed class RestatingCommentAnalyzer : DiagnosticAnalyzer
                         ? Location.Create(context.Tree, dir.Span)
                         : trivia.GetLocation();
                     context.ReportDiagnostic(Diagnostic.Create(
-                        RestatingRule,
+                        RegionRule,
                         location,
                         $"Remove '{kind}' scaffold directive"));
                 }
@@ -107,46 +134,71 @@ public sealed class RestatingCommentAnalyzer : DiagnosticAnalyzer
                 if (reportedSpans.Add(trivia.SpanStart))
                 {
                     context.ReportDiagnostic(Diagnostic.Create(
-                        RestatingRule,
+                        AaaRule,
                         trivia.GetLocation(),
                         $"Remove standalone '// {body}' scaffold comment"));
                 }
+
+                continue;
             }
-        }
 
-        // 2. Single-line `//` comment directly before a statement restating that statement.
-        foreach (var statement in root.DescendantNodes().OfType<StatementSyntax>())
-        {
-            if (statement is BlockSyntax)
-                continue;
-
-            var triviaList = statement.GetLeadingTrivia();
-            if (triviaList.Count == 0)
-                continue;
-
-            var comment = FindSingleDirectComment(triviaList);
-            if (comment is null || reportedSpans.Contains(comment.Value.SpanStart))
-                continue;
-
-            var raw = comment.Value.ToString();
-            if (IsDocComment(raw))
-                continue;
-
-            var body = raw.Substring(2).Trim();
-            if (body.Length == 0 || DirectiveOrMarker.IsMatch(body) || WordTokenizer.ContainsRouteOrUrl(body))
-                continue;
-
-            if (RestatesStatement(body, statement))
+            // A `//` comment directly before a statement, restating that statement.
+            if (RestatesOwningStatement(trivia, body) && reportedSpans.Add(trivia.SpanStart))
             {
-                if (reportedSpans.Add(comment.Value.SpanStart))
-                {
-                    context.ReportDiagnostic(Diagnostic.Create(
-                        RestatingRule,
-                        comment.Value.GetLocation(),
-                        "Comment only restates the following statement"));
-                }
+                context.ReportDiagnostic(Diagnostic.Create(
+                    RestatingRule,
+                    trivia.GetLocation(),
+                    "Comment only restates the following statement"));
             }
         }
+
+    }
+
+    /// <summary>
+    /// The statements <paramref name="comment"/> sits directly above, outermost first: the non-block statements whose
+    /// first token carries it as leading trivia. One trivia walk finds both scaffold and restating comments.
+    /// </summary>
+    private static IEnumerable<StatementSyntax> OwningStatements(SyntaxTrivia comment)
+    {
+        var token = comment.Token;
+        if (!token.LeadingTrivia.Contains(comment))
+            yield break;
+
+        var owners = new List<StatementSyntax>();
+        for (var node = token.Parent; node is not null; node = node.Parent)
+        {
+            if (node is StatementSyntax statement)
+            {
+                if (statement.GetFirstToken() != token)
+                    break;
+                if (statement is not BlockSyntax)
+                    owners.Add(statement);
+            }
+            else if (node.GetFirstToken() != token)
+            {
+                break;
+            }
+        }
+
+        for (var i = owners.Count - 1; i >= 0; i--)
+            yield return owners[i];
+    }
+
+    private static bool RestatesOwningStatement(SyntaxTrivia comment, string body)
+    {
+        if (DirectiveOrMarker.IsMatch(body) || WordTokenizer.ContainsRouteOrUrl(body))
+            return false;
+
+        foreach (var statement in OwningStatements(comment))
+        {
+            if (FindSingleDirectComment(statement.GetLeadingTrivia()) is not { } direct || direct != comment)
+                continue;
+
+            if (!IsSectionHeading(statement) && RestatesStatement(body, statement))
+                return true;
+        }
+
+        return false;
     }
 
     private static bool IsDocComment(string raw) =>
@@ -274,7 +326,22 @@ public sealed class RestatingCommentAnalyzer : DiagnosticAnalyzer
                 nonFillerCount++;
         }
 
-        return nonFillerCount > 0;
+        // "// passengers", "// Journey": a one-word label is low value, but not a restatement.
+        return nonFillerCount >= 2;
+    }
+
+    /// <summary>A comment above a compound statement with a multi-statement body labels the body, not the header.</summary>
+    private static bool IsSectionHeading(StatementSyntax statement)
+    {
+        var body = statement switch
+        {
+            IfStatementSyntax s => s.Statement,
+            CommonForEachStatementSyntax s => s.Statement,
+            WhileStatementSyntax s => s.Statement,
+            _ => null,
+        };
+
+        return body is BlockSyntax { Statements.Count: > 1 };
     }
 
     private static void CollectStatementTokens(

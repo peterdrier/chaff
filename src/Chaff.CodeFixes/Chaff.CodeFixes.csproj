@@ -9,10 +9,11 @@
   <PropertyGroup>
     <IsPackable>true</IsPackable>
     <PackageId>Chaff</PackageId>
-    <Version>0.2.0</Version>
     <Authors>Peter Drier</Authors>
-    <Description>Roslyn analyzers and code fixes for slop: code and comments that add bulk without adding meaning.</Description>
-    <PackageTags>analyzers;roslyn;slop;code-quality</PackageTags>
+    <Description>Deterministic Roslyn analyzers and code fixes for slop: code and comments that add bulk without adding meaning (restating doc comments, redundant null guards, trivial async wrappers, sentence-length names). Built to give agentic and inference-based development the same build-loop feedback a careful reviewer would. Fixes ship only when they cannot introduce a bug.</Description>
+    <PackageTags>analyzers;roslyn;roslyn-analyzer;code-fix;code-quality;slop;ai;agentic;llm;comments;documentation</PackageTags>
+    <PackageProjectUrl>https://github.com/peterdrier/chaff</PackageProjectUrl>
+    <RepositoryType>git</RepositoryType>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <RepositoryUrl>https://github.com/peterdrier/chaff</RepositoryUrl>

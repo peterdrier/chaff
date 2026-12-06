@@ -13,9 +13,12 @@ public sealed class RedundantNullCoalescingAnalyzer : DiagnosticAnalyzer
 {
     public const string DiagnosticId = "SLOP0011";
     internal const string FixKindProperty = "FixKind";
-    internal const string FixCoalesce = "Coalesce";
-    internal const string FixConditionalAccess = "ConditionalAccess";
-    internal const string FixUnwrapConditionalCoalesce = "UnwrapConditionalCoalesce";
+
+    /// <summary>The only fixable shape: `?? ""` inside a plain string interpolation, where null already renders as "".</summary>
+    internal const string FixInterpolationEmpty = "InterpolationEmpty";
+
+    // Recursion limit when proving a local non-null through the values assigned to it.
+    private const int MaxProofDepth = 4;
 
     private static readonly DiagnosticDescriptor Rule = new(
         DiagnosticId,
@@ -24,7 +27,12 @@ public sealed class RedundantNullCoalescingAnalyzer : DiagnosticAnalyzer
         category: "Chaff.Nullability",
         defaultSeverity: DiagnosticSeverity.Info,
         isEnabledByDefault: true,
-        description: "Flags `?? \"\"` / `?? string.Empty` inside string interpolations, and `??` or `?.` on expressions that nullable flow analysis already proves non-null.");
+        helpLinkUri: HelpLinks.For(DiagnosticId),
+        description: "Flags `?? \"\"` / `?? string.Empty` inside string interpolations (fixable), and `??` or `?.` on expressions that nullable flow analysis proves non-null (not fixable). " +
+            "A non-null annotation alone is not proof: configuration POCOs, EF navigations and deserialized models are routinely null despite one. " +
+            "A member, field or parameter is trusted only when it is declared nullable (`T?`) and flow analysis has seen a check; " +
+            "a local only when every value assigned to it is proven or inherently non-null. " +
+            "Like the compiler, the rule assumes a property read twice in one method returns the same value.");
 
     public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; } = ImmutableArray.Create(Rule);
 
@@ -58,7 +66,11 @@ public sealed class RedundantNullCoalescingAnalyzer : DiagnosticAnalyzer
         if (!IsEmptyStringExpression(coalesce.Right, context.SemanticModel, context.CancellationToken))
             return;
 
-        var properties = ImmutableDictionary<string, string?>.Empty.Add(FixKindProperty, FixCoalesce);
+        // A non-string left side (say, a type with an implicit conversion to string) would format differently without the `??`.
+        if (context.SemanticModel.GetTypeInfo(coalesce.Left, context.CancellationToken).Type?.SpecialType != SpecialType.System_String)
+            return;
+
+        var properties = ImmutableDictionary<string, string?>.Empty.Add(FixKindProperty, FixInterpolationEmpty);
         context.ReportDiagnostic(Diagnostic.Create(
             Rule,
             coalesce.GetLocation(),
@@ -77,30 +89,38 @@ public sealed class RedundantNullCoalescingAnalyzer : DiagnosticAnalyzer
         if (!IsNullableAnalysisEnabled(context.SemanticModel, coalesce.SpanStart))
             return;
 
+        var model = context.SemanticModel;
+        var ct = context.CancellationToken;
         var left = UnwrapParens(coalesce.Left);
+        var coalesceType = model.GetTypeInfo(coalesce, ct).Type;
 
         // Special case: `nonNull?.ValueProp ?? fallback` where `?.` alone lifted a non-nullable value type to Nullable<T>.
+        // Only when dropping both leaves the type unchanged (`int`, not `int?` because the fallback is `int?`).
         if (left is ConditionalAccessExpressionSyntax condAccess
-            && IsDirectLiftedNonNullableValueType(condAccess, context.SemanticModel, context.CancellationToken)
-            && IsNonNullReference(condAccess.Expression, context.SemanticModel, context.CancellationToken))
+            && IsDirectLiftedNonNullableValueType(condAccess, model, ct))
         {
-            var properties = ImmutableDictionary<string, string?>.Empty.Add(FixKindProperty, FixUnwrapConditionalCoalesce);
-            context.ReportDiagnostic(Diagnostic.Create(
-                Rule,
-                coalesce.GetLocation(),
-                properties,
-                "Expression is already non-null; remove redundant '?.' and '??'"));
+            if (SameType(coalesceType, model.GetTypeInfo(condAccess.WhenNotNull, ct).Type)
+                && IsNonNullReference(condAccess.Expression, model, ct))
+            {
+                context.ReportDiagnostic(Diagnostic.Create(
+                    Rule,
+                    coalesce.GetLocation(),
+                    "Expression is already non-null; remove redundant '?.' and '??'"));
+            }
+
             return;
         }
 
-        if (!IsNonNullReference(left, context.SemanticModel, context.CancellationToken))
+        // `a ?? b` must have the type of `a`, or removing `?? b` changes the expression's type.
+        if (!SameType(coalesceType, model.GetTypeInfo(left, ct).Type))
             return;
 
-        var props = ImmutableDictionary<string, string?>.Empty.Add(FixKindProperty, FixCoalesce);
+        if (!IsNonNullReference(left, model, ct))
+            return;
+
         context.ReportDiagnostic(Diagnostic.Create(
             Rule,
             coalesce.GetLocation(),
-            props,
             "Expression is never null here; remove redundant '??'"));
     }
 
@@ -110,24 +130,26 @@ public sealed class RedundantNullCoalescingAnalyzer : DiagnosticAnalyzer
         if (!IsNullableAnalysisEnabled(context.SemanticModel, conditionalAccess.SpanStart))
             return;
 
-        // If this `?.` directly lifted a non-nullable value type to Nullable<T> and is the left side of `??`,
-        // AnalyzeCoalesce handles the combined `s?.Length ?? 0` -> `s.Length` so fixing doesn't break compilation.
-        if (IsDirectLiftedNonNullableValueType(conditionalAccess, context.SemanticModel, context.CancellationToken)
-            && IsLeftOfCoalesce(conditionalAccess))
-        {
-            return;
-        }
+        var model = context.SemanticModel;
+        var ct = context.CancellationToken;
 
-        if (!IsNonNullReference(conditionalAccess.Expression, context.SemanticModel, context.CancellationToken))
+        // `x?.Count` is `int?` while `x.Count` is `int`: dropping the `?.` would change the expression's type
+        // (CS0019 on a following `?? false`, a different overload for a lambda body, and so on).
+        // The `x?.Count ?? 0` form is reported once, by AnalyzeCoalesce.
+        if (!SameType(model.GetTypeInfo(conditionalAccess, ct).Type, model.GetTypeInfo(conditionalAccess.WhenNotNull, ct).Type))
             return;
 
-        var props = ImmutableDictionary<string, string?>.Empty.Add(FixKindProperty, FixConditionalAccess);
+        if (!IsNonNullReference(conditionalAccess.Expression, model, ct))
+            return;
+
         context.ReportDiagnostic(Diagnostic.Create(
             Rule,
             conditionalAccess.OperatorToken.GetLocation(),
-            props,
             "Expression is never null here; replace '?.' with '.'"));
     }
+
+    private static bool SameType(ITypeSymbol? a, ITypeSymbol? b) =>
+        a is not null && b is not null && SymbolEqualityComparer.Default.Equals(a, b);
 
     private static bool IsNullableAnalysisEnabled(SemanticModel model, int position)
     {
@@ -147,30 +169,7 @@ public sealed class RedundantNullCoalescingAnalyzer : DiagnosticAnalyzer
         if (typeInfo.Type.IsValueType)
             return false;
 
-        // Skip oblivious types from #nullable-disabled assemblies (Annotation == None reports FlowState == NotNull
-        // even though nullability is unknown and runtime nulls are common).
-        if (typeInfo.Nullability.Annotation == NullableAnnotation.None)
-            return false;
-
-        if (typeInfo.Nullability.FlowState != NullableFlowState.NotNull)
-            return false;
-
-        if (IsPublicOrProtectedParameter(expression, model, ct))
-            return false;
-
-        return true;
-    }
-
-    private static bool IsPublicOrProtectedParameter(ExpressionSyntax expression, SemanticModel model, CancellationToken ct)
-    {
-        if (model.GetSymbolInfo(expression, ct).Symbol is not IParameterSymbol param)
-            return false;
-
-        var owner = param.ContainingSymbol;
-        if (owner is null)
-            return false;
-
-        return owner.DeclaredAccessibility is Accessibility.Public or Accessibility.Protected or Accessibility.ProtectedOrInternal;
+        return NullabilityProof.IsProvenNonNull(expression, model, MaxProofDepth, ct);
     }
 
     private static bool IsDirectLiftedNonNullableValueType(ConditionalAccessExpressionSyntax condAccess, SemanticModel model, CancellationToken ct)
@@ -198,17 +197,6 @@ public sealed class RedundantNullCoalescingAnalyzer : DiagnosticAnalyzer
 
         return innerType is not INamedTypeSymbol namedInner
             || namedInner.OriginalDefinition.SpecialType != SpecialType.System_Nullable_T;
-    }
-
-    private static bool IsLeftOfCoalesce(SyntaxNode node)
-    {
-        var current = node;
-        while (current.Parent is ParenthesizedExpressionSyntax)
-            current = current.Parent;
-
-        return current.Parent is BinaryExpressionSyntax binary
-            && binary.IsKind(SyntaxKind.CoalesceExpression)
-            && binary.Left == current;
     }
 
     private static bool IsHandledByInterpolation(BinaryExpressionSyntax coalesce, SemanticModel model, CancellationToken ct)

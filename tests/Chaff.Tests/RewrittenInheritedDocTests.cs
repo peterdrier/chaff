@@ -10,6 +10,7 @@ public class RewrittenInheritedDocTests
         public interface IRepository
         {
             /// <summary>Loads the entry, reading through the cache.</summary>
+            /// <returns>The cached entry.</returns>
             string Load();
         }
 
@@ -59,6 +60,106 @@ public class RewrittenInheritedDocTests
 
                 /// <summary>Clears the cache; not part of any contract.</summary>
                 public void Reset() { }
+            }
+            """;
+        return Test(source, source).RunAsync();
+    }
+
+    [Fact]
+    public Task UndocumentedBase_IsNotReported()
+    {
+        // Like Swashbuckle's IExamplesProvider<T>: nothing to inherit, so <inheritdoc /> would erase the only docs.
+        const string source = """
+            public interface IExamplesProvider<T>
+            {
+                T GetExamples();
+            }
+
+            public class CreateOperatorExample : IExamplesProvider<string>
+            {
+                /// <summary>Gets the examples for create operator request.</summary>
+                /// <returns>The examples for create operator request.</returns>
+                public string GetExamples() => "";
+            }
+            """;
+        return Test(source, source).RunAsync();
+    }
+
+    [Fact]
+    public Task WordsFromADifferentBaseElement_DoNotCount()
+    {
+        // A paraphrase, so it is reported; but the fix never replaces a <remarks>, and "cache" comes from the base
+        // <summary>, not from a base <remarks>.
+        const string source = Base + """
+            public class Repository : Handler, IRepository
+            {
+                [|/// <summary>Loads the entry.</summary>
+                /// <remarks>Reads through the cache.</remarks>|]
+                public string Load() => "";
+
+                public override void Handle() { }
+            }
+            """;
+        return Test(source, source).RunAsync();
+    }
+
+    [Fact]
+    public Task DocsAddingFactsToTheBase_AreNotReported()
+    {
+        // Each implementation doc says something its base does not; <inheritdoc /> would lose it.
+        const string source = Base + """
+            public class ErasureDeclaration { }
+
+            public interface IUserDataContributor
+            {
+                /// <summary>Must be idempotent: the deletion job retries.</summary>
+                void EraseForUser();
+            }
+
+            public interface ITrackedCache
+            {
+                /// <summary>True once a warm-all pass has completed.</summary>
+                bool IsWarmedUp { get; }
+            }
+
+            public class Repository : Handler, IRepository, IUserDataContributor, ITrackedCache
+            {
+                /// <summary>Loads the entry.</summary>
+                /// <remarks>Never touches the network.</remarks>
+                public string Load() => "";
+
+                /// <summary>Prints the coupons based on provided print job data.</summary>
+                public override void Handle() { }
+
+                /// <summary>Deletes only temporary entries: the permanent side is retained (see <see cref="ErasureDeclaration"/>).</summary>
+                public void EraseForUser() { }
+
+                /// <summary>True once a warm-all pass has completed; resets on Clear. Readers use EnsureWarmedAsync, not this directly.</summary>
+                public bool IsWarmedUp => true;
+            }
+
+            public class Named
+            {
+                // The base is in a referenced assembly: never reported.
+                /// <summary>Returns the account name.</summary>
+                public override string ToString() => "";
+            }
+            """;
+        return Test(source, source).RunAsync();
+    }
+
+    [Fact]
+    public Task ParaphraseWithACrossReferenceTheBaseLacks_IsNotReported()
+    {
+        const string source = Base + """
+            public class CacheEntry { }
+
+            public class Repository : Handler, IRepository
+            {
+                /// <summary>Loads the <see cref="CacheEntry"/>, reading through the cache.</summary>
+                public string Load() => "";
+
+                public override void Handle() { }
             }
             """;
         return Test(source, source).RunAsync();

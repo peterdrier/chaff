@@ -13,8 +13,12 @@ namespace Chaff;
 public sealed class RedundantDocAnalyzer : DiagnosticAnalyzer
 {
     public const string DiagnosticId = "SLOP0001";
-    internal const string PartialParamSetProperty = "PartialParamSet";
+    /// <summary>Report, but offer no fix: removing this element alone would leave the block worse (CS1573, or no summary).</summary>
+    internal const string NoFixProperty = "NoFix";
     internal const string SiblingGroupSpansProperty = "SiblingGroupSpans";
+
+    /// <summary>Every element of the block is redundant and nothing else is in it: the fix removes the whole block.</summary>
+    internal const string WholeBlockSpanProperty = "WholeBlockSpan";
 
     private static readonly DiagnosticDescriptor Rule = new(
         DiagnosticId,
@@ -23,7 +27,9 @@ public sealed class RedundantDocAnalyzer : DiagnosticAnalyzer
         category: "Chaff.Comments",
         defaultSeverity: DiagnosticSeverity.Info,
         isEnabledByDefault: true,
-        description: "A <summary>, <param>, <typeparam>, <returns> or <value> whose every word is already in the name or type it documents, or is a filler word.");
+        helpLinkUri: HelpLinks.For(DiagnosticId),
+        description: "A <summary>, <param>, <typeparam>, <returns> or <value> whose every word is already in the name or type it documents, or is a filler word or GhostDoc template residue. " +
+            "The fix removes the whole block when every element is redundant; otherwise it removes redundant <param>/<returns>/<value> elements but always keeps the <summary>, so no block is left without one.");
 
     private const RegexOptions Options = RegexOptions.Compiled | RegexOptions.CultureInvariant;
 
@@ -42,8 +48,16 @@ public sealed class RedundantDocAnalyzer : DiagnosticAnalyzer
         @"^\s*gets\s+(?:a|the)\s+value\s+(?:indicating\s+whether\b)?|" +
         @"^\s*gets\s+or\s+sets\b|" +
         @"^\s*initializes\s+a\s+new\s+instance\s+of(?:\s+the)?\b|" +
+        @"^\s*determines\s+whether\b|" +
+        @"^\s*called\s+when\b|" +
         @"\btrue\s+or\s+false\b",
         Options | RegexOptions.IgnoreCase);
+
+    // GhostDoc's template residue: the identifier split into lower-case words and wrapped in brackets,
+    // "whether [is carnet sale computed]". Two or more words, so "[optional]" or "[deprecated]" still count as prose.
+    private static readonly Regex GhostDocPhrase = new(@"\[[a-z]+(?:\s+[a-z]+)+\]", Options);
+
+    private static readonly Regex DocExterior = new(@"/{3,}", Options);
 
     public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; } = ImmutableArray.Create(Rule);
 
@@ -61,6 +75,9 @@ public sealed class RedundantDocAnalyzer : DiagnosticAnalyzer
         var symbol = context.Symbol;
         var name = symbol is IMethodSymbol { MethodKind: MethodKind.Constructor, ContainingType: { } type } ? type.Name : symbol.Name;
 
+        // Word sets are built once per symbol and element kind, not once per element (SLOP0001 was the costliest rule).
+        var cache = new Dictionary<string, KnownWords>(StringComparer.Ordinal);
+
         foreach (var declaration in DocComments.Declarations(symbol, context.CancellationToken))
         {
             if (DocComments.Find(declaration, context.CancellationToken) is not { } block)
@@ -77,7 +94,7 @@ public sealed class RedundantDocAnalyzer : DiagnosticAnalyzer
             foreach (Match element in matches)
             {
                 var tag = element.Groups[1].Value;
-                var redundant = IsRedundant(symbol, tag, element.Groups[2].Value, element.Groups[3].Value);
+                var redundant = IsRedundant(symbol, tag, element.Groups[2].Value, element.Groups[3].Value, cache);
                 evaluated.Add((element, tag, redundant));
 
                 if (tag == "param")
@@ -94,6 +111,20 @@ public sealed class RedundantDocAnalyzer : DiagnosticAnalyzer
                 }
             }
 
+            if (!evaluated.Any(e => e.Redundant))
+                continue;
+
+            // A block that only paraphrases its documented base is SLOP0002's: its fix replaces the whole block,
+            // and two conflicting fixes on one block help nobody.
+            if (InheritedDocs.Reports(symbol, block.Text, context.CancellationToken, out _))
+                continue;
+
+            var hasSummary = evaluated.Any(e => e.Tag == "summary");
+            var wholeBlock = evaluated.All(e => e.Redundant)
+                && DocExterior.Replace(Element.Replace(block.Text, " "), " ").Trim().Length == 0
+                ? $"{block.Start}:{block.Text.Length}"
+                : null;
+
             string? allParamSpans = redundantParams > 1 && redundantParams == totalParams
                 ? string.Join(";", evaluated.Where(e => e.Tag == "param" && e.Redundant)
                     .Select(e => $"{block.Start + e.Match.Index}:{e.Match.Length}"))
@@ -109,20 +140,29 @@ public sealed class RedundantDocAnalyzer : DiagnosticAnalyzer
                 if (!redundant)
                     continue;
 
-                ImmutableDictionary<string, string?>? properties = null;
-                if (tag == "param")
+                var properties = ImmutableDictionary<string, string?>.Empty;
+                if (wholeBlock is not null)
+                {
+                    properties = properties.Add(WholeBlockSpanProperty, wholeBlock);
+                }
+                else if (tag == "summary" || !hasSummary)
+                {
+                    // Other elements stay, so the summary stays too: a block of <param>/<returns> with no <summary> is worse.
+                    properties = properties.Add(NoFixProperty, "true");
+                }
+                else if (tag == "param")
                 {
                     if (redundantParams < totalParams)
-                        properties = ImmutableDictionary<string, string?>.Empty.Add(PartialParamSetProperty, "true");
+                        properties = properties.Add(NoFixProperty, "true");
                     else if (allParamSpans is not null)
-                        properties = ImmutableDictionary<string, string?>.Empty.Add(SiblingGroupSpansProperty, allParamSpans);
+                        properties = properties.Add(SiblingGroupSpansProperty, allParamSpans);
                 }
                 else if (tag == "typeparam")
                 {
                     if (redundantTypeParams < totalTypeParams)
-                        properties = ImmutableDictionary<string, string?>.Empty.Add(PartialParamSetProperty, "true");
+                        properties = properties.Add(NoFixProperty, "true");
                     else if (allTypeParamSpans is not null)
-                        properties = ImmutableDictionary<string, string?>.Empty.Add(SiblingGroupSpansProperty, allTypeParamSpans);
+                        properties = properties.Add(SiblingGroupSpansProperty, allTypeParamSpans);
                 }
 
                 var span = new TextSpan(block.Start + element.Index, element.Length);
@@ -136,7 +176,26 @@ public sealed class RedundantDocAnalyzer : DiagnosticAnalyzer
         }
     }
 
-    private static bool IsRedundant(ISymbol symbol, string tag, string attributes, string content)
+    /// <summary>The words a summary of <paramref name="symbol"/> may use without saying anything: its name, its type's, its parameters', and filler.</summary>
+    internal static KnownWords DeclarationWords(ISymbol symbol) =>
+        BuildKnownWords(symbol, "summary", null, null, GetParameters(symbol));
+
+    /// <summary>Removes template phrases ("Gets or sets", GhostDoc's "[bracketed words]") from normalized prose.</summary>
+    internal static string StripBoilerplate(string normalizedProse) =>
+        BoilerplatePhrases.Replace(GhostDocPhrase.Replace(normalizedProse, " "), " ");
+
+    internal static bool IsJudgedTag(string tag) => tag is "summary" or "param" or "typeparam" or "returns" or "value";
+
+    internal sealed class KnownWords
+    {
+        public HashSet<string> Known { get; } = new(WordTokenizer.BaseFillerWords, StringComparer.Ordinal);
+
+        public HashSet<string> Numbers { get; } = new(StringComparer.Ordinal);
+
+        public List<string> RawIdentifiers { get; } = new();
+    }
+
+    internal static bool IsRedundant(ISymbol symbol, string tag, string attributes, string content, Dictionary<string, KnownWords>? cache = null)
     {
         var strippedExterior = Exterior.Replace(content, " ");
         var proseWithRefs = Tag.Replace(Reference.Replace(strippedExterior, " $1 "), " ");
@@ -162,11 +221,55 @@ public sealed class RedundantDocAnalyzer : DiagnosticAnalyzer
         if (WordTokenizer.ContainsRouteOrUrl(prose))
             return false;
 
-        var proseNoBoilerplate = BoilerplatePhrases.Replace(prose, " ");
+        var proseNoBoilerplate = BoilerplatePhrases.Replace(GhostDocPhrase.Replace(prose, " "), " ");
 
-        var known = new HashSet<string>(WordTokenizer.BaseFillerWords, StringComparer.Ordinal);
-        var knownNumbers = new HashSet<string>(StringComparer.Ordinal);
-        var rawIdentifiers = new List<string>();
+        var key = tag is "param" or "typeparam" ? tag + ":" + documentedParamName : tag;
+        KnownWords? words = null;
+        if (cache?.TryGetValue(key, out words) != true || words is null)
+        {
+            words = BuildKnownWords(symbol, tag, documentedParamName, documentedParam, parameters);
+            if (cache is not null)
+                cache[key] = words;
+        }
+
+        var known = words.Known;
+        var knownNumbers = words.Numbers;
+        var rawIdentifiers = words.RawIdentifiers;
+
+        // A concrete PascalCase/camelCase compound identifier not present in the declaration is novel info.
+        foreach (var compound in WordTokenizer.CompoundIdentifiers(proseNoBoilerplate))
+        {
+            if (!MatchesAnyIdentifier(rawIdentifiers, compound))
+                return false;
+        }
+
+        // Numeric literals in prose that do not appear in the declaration convey concrete constraints.
+        foreach (var number in WordTokenizer.Numbers(proseNoBoilerplate))
+        {
+            if (!knownNumbers.Contains(number))
+                return false;
+        }
+
+        foreach (var word in WordTokenizer.Words(proseNoBoilerplate))
+        {
+            if (!known.Contains(WordTokenizer.Stem(word)))
+                return false;
+        }
+
+        return true;
+    }
+
+    private static KnownWords BuildKnownWords(
+        ISymbol symbol,
+        string tag,
+        string? documentedParamName,
+        IParameterSymbol? documentedParam,
+        ImmutableArray<IParameterSymbol> parameters)
+    {
+        var words = new KnownWords();
+        var known = words.Known;
+        var knownNumbers = words.Numbers;
+        var rawIdentifiers = words.RawIdentifiers;
 
         AddSymbolKindFiller(known, symbol, tag);
 
@@ -203,27 +306,7 @@ public sealed class RedundantDocAnalyzer : DiagnosticAnalyzer
         if (IsBoolLike(effectiveType))
             known.UnionWith(WordTokenizer.BoolFillerWords);
 
-        // A concrete PascalCase/camelCase compound identifier not present in the declaration is novel info.
-        foreach (var compound in WordTokenizer.CompoundIdentifiers(proseNoBoilerplate))
-        {
-            if (!MatchesAnyIdentifier(rawIdentifiers, compound))
-                return false;
-        }
-
-        // Numeric literals in prose that do not appear in the declaration convey concrete constraints.
-        foreach (var number in WordTokenizer.Numbers(proseNoBoilerplate))
-        {
-            if (!knownNumbers.Contains(number))
-                return false;
-        }
-
-        foreach (var word in WordTokenizer.Words(proseNoBoilerplate))
-        {
-            if (!known.Contains(WordTokenizer.Stem(word)))
-                return false;
-        }
-
-        return true;
+        return words;
     }
 
     private static bool HasDistinctSeeReference(ISymbol symbol, string tag, IParameterSymbol? documentedParam, string content)
@@ -487,7 +570,7 @@ public sealed class RedundantDocAnalyzer : DiagnosticAnalyzer
         WordTokenizer.AddNumbers(knownNumbers, identifier);
     }
 
-    private static bool MatchesAnyIdentifier(List<string> rawIdentifiers, string compound)
+    internal static bool MatchesAnyIdentifier(List<string> rawIdentifiers, string compound)
     {
         foreach (var raw in rawIdentifiers)
         {

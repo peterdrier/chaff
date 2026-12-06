@@ -252,6 +252,192 @@ public class RedundantDocTests
         }
         """).RunAsync();
 
+    [Fact]
+    public Task RedundantSummaryWithInformativeElements_IsReportedButKept()
+    {
+        // Removing only the summary would leave a headless block of <returns>/<exception>.
+        const string source = """
+            using System;
+
+            public class UserService
+            {
+                /// [|<summary>Gets the user.</summary>|]
+                /// <returns>The display name, never null.</returns>
+                public string GetUser() => "";
+
+                /// [|<summary>Saves the user.</summary>|]
+                /// <exception cref="InvalidOperationException">When the store is read-only.</exception>
+                public void SaveUser() { }
+            }
+            """;
+        return Test(source, source).RunAsync();
+    }
+
+    [Fact]
+    public Task RedundantParamNextToKeptSummary_IsRemovedAndSummaryStays() => WithFixedMarkup(Test(
+        """
+        using System;
+
+        public class UserService
+        {
+            /// [|<summary>Saves the user.</summary>|]
+            /// [|<param name="user">The user.</param>|]
+            /// <exception cref="InvalidOperationException">When the store is read-only.</exception>
+            public void SaveUser(string user) { }
+        }
+        """,
+        """
+        using System;
+
+        public class UserService
+        {
+            /// [|<summary>Saves the user.</summary>|]
+            /// <exception cref="InvalidOperationException">When the store is read-only.</exception>
+            public void SaveUser(string user) { }
+        }
+        """)).RunAsync();
+
+    [Fact]
+    public Task HeadlessBlock_IsNeverPartiallyFixed()
+    {
+        const string source = """
+            public class UserService
+            {
+                /// [|<returns>The user.</returns>|]
+                /// <remarks>Reads through the cache.</remarks>
+                public string GetUser() => "";
+            }
+            """;
+        return Test(source, source).RunAsync();
+    }
+
+    [Fact]
+    public Task WholeBlockRemoval_LeavesNoBlankLineDebris() => Test(
+        """
+        public class Account
+        {
+            /// [|<summary>The name.</summary>|]
+
+            public string Name = "";
+
+            /// [|<summary>The id.</summary>|]
+
+            public int Id;
+        }
+        """,
+        """
+        public class Account
+        {
+            public string Name = "";
+
+            public int Id;
+        }
+        """).RunAsync();
+
+    [Fact]
+    public Task GhostDocResidueAndBoilerplate_AreRemoved() => Test(
+        """
+        public class Filter
+        {
+            /// [|<summary>Gets or sets a value indicating whether [restrict ticket types inlcude].</summary>|]
+            public bool RestrictTicketTypesInclude { get; set; }
+
+            /// [|<summary>Determines whether [is reference to database entity] [the specified entity].</summary>|]
+            /// [|<param name="entity">The entity.</param>|]
+            /// [|<returns><c>true</c> if [is reference to database entity] [the specified entity]; otherwise, <c>false</c>.</returns>|]
+            public bool IsReferenceToDboEntity(object entity) => false;
+
+            /// [|<summary>Called when [action executing].</summary>|]
+            public void OnActionExecuting() { }
+
+            /// <summary>Loads the filter from the archive.</summary>
+            /// [|<param name="isSuccesful">if set to <c>true</c> [is successful].</param>|]
+            public void Load(bool isSuccesful) { }
+        }
+        """,
+        """
+        public class Filter
+        {
+            public bool RestrictTicketTypesInclude { get; set; }
+
+            public bool IsReferenceToDboEntity(object entity) => false;
+
+            public void OnActionExecuting() { }
+
+            /// <summary>Loads the filter from the archive.</summary>
+            public void Load(bool isSuccesful) { }
+        }
+        """).RunAsync();
+
+    [Fact]
+    public Task SingleBracketedWord_IsStillProse()
+    {
+        const string source = """
+            public class Filter
+            {
+                /// <summary>Gets the value [deprecated].</summary>
+                public int Value { get; set; }
+            }
+            """;
+        return Test(source, source).RunAsync();
+    }
+
+    [Fact]
+    public Task MembersOwnedBySlop0002_AreSkipped()
+    {
+        // IRepository.Load is documented, so SLOP0002 reports Repository.Load; SLOP0001 stays out of its way.
+        // IUndocumented.Save has no docs to inherit, so SLOP0001 judges Repository.Save as usual.
+        const string source = """
+            public interface IRepository
+            {
+                /// <summary>Loads the entry, reading through the cache.</summary>
+                string Load();
+            }
+
+            public interface IUndocumented
+            {
+                void Save();
+            }
+
+            public class Repository : IRepository, IUndocumented
+            {
+                /// <summary>Loads the entry.</summary>
+                public string Load() => "";
+
+                /// [|<summary>Saves the repository.</summary>|]
+                public void Save() { }
+            }
+            """;
+        return Test(source, """
+            public interface IRepository
+            {
+                /// <summary>Loads the entry, reading through the cache.</summary>
+                string Load();
+            }
+
+            public interface IUndocumented
+            {
+                void Save();
+            }
+
+            public class Repository : IRepository, IUndocumented
+            {
+                /// <summary>Loads the entry.</summary>
+                public string Load() => "";
+
+                public void Save() { }
+            }
+            """).RunAsync();
+    }
+
+    private static CSharpCodeFixTest<RedundantDocAnalyzer, RedundantDocCodeFix, DefaultVerifier> WithFixedMarkup(
+        CSharpCodeFixTest<RedundantDocAnalyzer, RedundantDocCodeFix, DefaultVerifier> test)
+    {
+        // The fixed code still carries the (unfixable) summary diagnostic.
+        test.FixedState.MarkupHandling = MarkupMode.Allow;
+        return test;
+    }
+
     private static CSharpCodeFixTest<RedundantDocAnalyzer, RedundantDocCodeFix, DefaultVerifier> Test(string source, string fixedSource) =>
         new() { TestCode = source, FixedCode = fixedSource };
 }

@@ -5,5 +5,7 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
     <IsPackable>false</IsPackable>
+    <!-- One version for the package and both assemblies, so binlogs and ReportAnalyzer show which build ran. -->
+    <Version>0.3.0</Version>
   </PropertyGroup>
 </Project>

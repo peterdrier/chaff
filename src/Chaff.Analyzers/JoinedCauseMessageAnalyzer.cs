@@ -22,6 +22,7 @@ public sealed class JoinedCauseMessageAnalyzer : DiagnosticAnalyzer
         category: "Chaff.Messages",
         defaultSeverity: DiagnosticSeverity.Info,
         isEnabledByDefault: true,
+        helpLinkUri: HelpLinks.For(DiagnosticId),
         description: "Exception and error log messages that say 'invalid or expired' or 'not found or unauthorized' hide which check actually failed.");
 
     private const string FailureTerm = @"(?:invalid|expired|missing|not\s+found|unauthorized|forbidden|disabled|closed|corrupt(?:ed)?|unknown|failed)";

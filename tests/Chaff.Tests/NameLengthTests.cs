@@ -86,6 +86,29 @@ public class NameLengthTests
         """).RunAsync();
 
     [Fact]
+    public Task AndBetweenNouns_AndSutSegment_AreNotCounted() => Test(
+        Stubs + """
+        public class CouponFieldCreator
+        {
+            public void GetDateAndTimeOfPrint() { }
+            public void GetRetailChannelAndSalesPointId() { }
+            public void CreateRangerAndRoverCoupons() { }
+            public void [|LogAndVeto|]() { }
+            public void [|UpdatePropertyAndMarkModified|]() { }
+            public void [|SaveChangesAndGetSummaryAsync|]() { }
+
+            [Fact]
+            public void GetByChannelAsync_ShouldReturnEmptyCollection_WhenNoDataExists() { }
+
+            [Fact]
+            public void IsPaymentMethodValidForRetailChannelAsync_ShouldReturnFalse_WhenNoDataExists() { }
+
+            [Fact]
+            public void [|Load_ShouldReturnTheEmptyCollectionOfOrders_WhenTheCustomerHasNoOrders|]() { }
+        }
+        """).RunAsync();
+
+    [Fact]
     public Task EditorConfigOverridesWordLimits()
     {
         var test = new CSharpCodeFixTest<NameLengthAnalyzer, EmptyCodeFixProvider, DefaultVerifier>
@@ -103,7 +126,10 @@ public class NameLengthTests
                     public void One_TwoThree_Four() { }
 
                     [Fact]
-                    public void [|One_TwoThree_FourFive|]() { }
+                    public void One_TwoThree_FourFive() { }
+
+                    [Fact]
+                    public void [|One_TwoThree_FourFiveSix|]() { }
                 }
                 """,
         };
@@ -113,6 +139,39 @@ public class NameLengthTests
             is_global = true
             chaff_max_method_words = 4
             chaff_max_test_words = 4
+            """));
+        return test.RunAsync();
+    }
+
+    [Theory]
+    [InlineData("/ChaffNameBaseline.txt")]
+    [InlineData("/tests/NameBaseline.txt")]
+    public Task BaselinedNames_AreNotReported(string baselinePath)
+    {
+        var test = Test("""
+            namespace Shop.Orders
+            {
+                public class OrderService
+                {
+                    public void ValidateAndSave() { }
+                    public void LoadAllActiveCustomerOrdersForCurrentQuarterAsync() { }
+                    public void [|PersistAndNotify|]() { }
+                }
+            }
+
+            public class Global
+            {
+                public void CheckAndRetry() { }
+            }
+            """);
+        test.TestState.AdditionalFiles.Add((
+            baselinePath,
+            """
+            # accepted debt
+            Shop.Orders.OrderService.ValidateAndSave
+            Shop.Orders.OrderService.LoadAllActiveCustomerOrdersForCurrentQuarterAsync
+            Global.CheckAndRetry
+            OrderService.PersistAndNotify
             """));
         return test.RunAsync();
     }

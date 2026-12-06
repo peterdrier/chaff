@@ -25,6 +25,7 @@ public sealed class RedundantDocCodeFix : CodeFixProvider
     public override async Task RegisterCodeFixesAsync(CodeFixContext context)
     {
         var text = await context.Document.GetTextAsync(context.CancellationToken).ConfigureAwait(false);
+        var root = await context.Document.GetSyntaxRootAsync(context.CancellationToken).ConfigureAwait(false);
         foreach (var diagnostic in context.Diagnostics)
         {
             var spans = GetRemovableLineSpans(text, diagnostic);
@@ -34,7 +35,7 @@ public sealed class RedundantDocCodeFix : CodeFixProvider
             context.RegisterCodeFix(
                 CodeAction.Create(
                     Title,
-                    _ => Task.FromResult(ApplyRemovals(context.Document, text, spans)),
+                    _ => Task.FromResult(LineRemoval.Apply(context.Document, text, root, spans)),
                     equivalenceKey: Title),
                 diagnostic);
         }
@@ -42,8 +43,16 @@ public sealed class RedundantDocCodeFix : CodeFixProvider
 
     internal static List<TextSpan>? GetRemovableLineSpans(SourceText text, Diagnostic diagnostic)
     {
-        if (diagnostic.Properties.ContainsKey(RedundantDocAnalyzer.PartialParamSetProperty))
+        if (diagnostic.Properties.ContainsKey(RedundantDocAnalyzer.NoFixProperty))
             return null;
+
+        if (diagnostic.Properties.TryGetValue(RedundantDocAnalyzer.WholeBlockSpanProperty, out var block)
+            && TryParseSpan(block, out var blockSpan))
+        {
+            return LineRemoval.TryGetExclusiveLineSpan(text, blockSpan, allowDocPrefix: false, out var blockLines)
+                ? new List<TextSpan> { blockLines }
+                : null;
+        }
 
         if (diagnostic.Properties.TryGetValue(RedundantDocAnalyzer.SiblingGroupSpansProperty, out var group)
             && !string.IsNullOrEmpty(group))
@@ -51,14 +60,8 @@ public sealed class RedundantDocCodeFix : CodeFixProvider
             var result = new List<TextSpan>();
             foreach (var part in group!.Split(';'))
             {
-                var colon = part.IndexOf(':');
-                if (colon <= 0
-                    || !int.TryParse(part.Substring(0, colon), out var start)
-                    || !int.TryParse(part.Substring(colon + 1), out var length))
-                    return null;
-
-                var memberSpan = new TextSpan(start, length);
-                if (!TryGetExclusiveLineSpan(text, memberSpan, out var lineSpan))
+                if (!TryParseSpan(part, out var memberSpan)
+                    || !LineRemoval.TryGetExclusiveLineSpan(text, memberSpan, allowDocPrefix: true, out var lineSpan))
                     return null;
 
                 result.Add(lineSpan);
@@ -67,59 +70,23 @@ public sealed class RedundantDocCodeFix : CodeFixProvider
             return result;
         }
 
-        if (!TryGetExclusiveLineSpan(text, diagnostic.Location.SourceSpan, out var singleLineSpan))
+        if (!LineRemoval.TryGetExclusiveLineSpan(text, diagnostic.Location.SourceSpan, allowDocPrefix: true, out var singleLineSpan))
             return null;
 
         return new List<TextSpan> { singleLineSpan };
     }
 
-    internal static Document ApplyRemovals(Document document, SourceText text, IEnumerable<TextSpan> spans)
+    private static bool TryParseSpan(string? value, out TextSpan span)
     {
-        var merged = MergeSpans(spans);
-        if (merged.Count == 0)
-            return document;
-
-        var changes = merged.Select(s => new TextChange(s, ""));
-        return document.WithText(text.WithChanges(changes));
-    }
-
-    private static bool TryGetExclusiveLineSpan(SourceText text, TextSpan span, out TextSpan lineSpan)
-    {
-        lineSpan = default;
-        if (span.Start < 0 || span.End > text.Length)
+        span = default;
+        var colon = value?.IndexOf(':') ?? -1;
+        if (colon <= 0
+            || !int.TryParse(value!.Substring(0, colon), out var start)
+            || !int.TryParse(value.Substring(colon + 1), out var length))
             return false;
 
-        var first = text.Lines.GetLineFromPosition(span.Start);
-        var last = text.Lines.GetLineFromPosition(span.End);
-
-        // The fix deletes whole lines, so the element must have its lines to itself.
-        var before = text.ToString(TextSpan.FromBounds(first.Start, span.Start));
-        var after = text.ToString(TextSpan.FromBounds(span.End, last.End));
-        if (before.Trim().Trim('/').Trim().Length > 0 || after.Trim().Length > 0)
-            return false;
-
-        lineSpan = TextSpan.FromBounds(first.Start, last.EndIncludingLineBreak);
+        span = new TextSpan(start, length);
         return true;
-    }
-
-    private static List<TextSpan> MergeSpans(IEnumerable<TextSpan> spans)
-    {
-        var ordered = spans.OrderBy(s => s.Start).ThenBy(s => s.End).ToList();
-        var merged = new List<TextSpan>(ordered.Count);
-        foreach (var span in ordered)
-        {
-            if (merged.Count == 0 || span.Start > merged[merged.Count - 1].End)
-            {
-                merged.Add(span);
-            }
-            else
-            {
-                var prev = merged[merged.Count - 1];
-                merged[merged.Count - 1] = TextSpan.FromBounds(prev.Start, Math.Max(prev.End, span.End));
-            }
-        }
-
-        return merged;
     }
 
     private sealed class RedundantDocFixAllProvider : FixAllProvider
@@ -162,6 +129,7 @@ public sealed class RedundantDocCodeFix : CodeFixProvider
                         continue;
 
                     var text = await doc.GetTextAsync(ct).ConfigureAwait(false);
+                    var root = await doc.GetSyntaxRootAsync(ct).ConfigureAwait(false);
                     var spans = new List<TextSpan>();
                     foreach (var diag in group)
                     {
@@ -172,7 +140,7 @@ public sealed class RedundantDocCodeFix : CodeFixProvider
 
                     if (spans.Count > 0)
                     {
-                        var updated = ApplyRemovals(doc, text, spans);
+                        var updated = LineRemoval.Apply(doc, text, root, spans);
                         solution = updated.Project.Solution;
                     }
                 }

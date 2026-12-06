@@ -56,4 +56,42 @@ public class PartialTypeAcrossFilesTests
             """));
         return test.RunAsync();
     }
+
+    [Fact]
+    public Task NestedTypeOnlyKeyContainer_IsIgnored()
+    {
+        var test = new CSharpCodeFixTest<PartialTypeAcrossFilesAnalyzer, EmptyCodeFixProvider, DefaultVerifier>();
+        test.TestState.Sources.Add(("CbeConfigurationKeys.cs", """
+            public static partial class CbeConfigurationKeys
+            {
+                public static class Aws { public const string Region = "AWS_REGION"; }
+            }
+            """));
+        test.TestState.Sources.Add(("CbeConfigurationKeys.Ccst.cs", """
+            public static partial class CbeConfigurationKeys
+            {
+                public static class Ccst { public const string PrintServiceUrl = "CCST_PRINT_SERVICE_URL"; }
+            }
+            """));
+        return test.RunAsync();
+    }
+
+    [Fact]
+    public Task KeyContainerWithOwnMembers_IsStillFlagged()
+    {
+        var test = new CSharpCodeFixTest<PartialTypeAcrossFilesAnalyzer, EmptyCodeFixProvider, DefaultVerifier>();
+        test.TestState.Sources.Add(("Keys.cs", """
+            public static partial class Keys
+            {
+                public static class Aws { public const string Region = "AWS_REGION"; }
+            }
+            """));
+        test.TestState.Sources.Add(("Keys.Extra.cs", """
+            public static partial class [|Keys|]
+            {
+                public const string Root = "ROOT";
+            }
+            """));
+        return test.RunAsync();
+    }
 }

@@ -11,20 +11,18 @@ public class RestatingCommentTests
         """
         public class OrderService
         {
-            [|#region Helpers|]
             public string LoadOrder(int orderId)
             {
-                [|// Arrange|]
+                {|SLOP0012:// Arrange|}
                 var orderName = GetOrderName(orderId);
-                [|// Act|]
-                [|// Save the order name|]
+                {|SLOP0012:// Act|}
+                {|SLOP0006:// Save the order name|}
                 SaveOrderName(orderName);
-                [|// Assert|]
-                [|// ------------------------|]
-                [|// Return the order name|]
+                {|SLOP0012:// Assert|}
+                {|SLOP0006:// ------------------------|}
+                {|SLOP0006:// Return the order name|}
                 return orderName;
             }
-            [|#endregion|]
 
             private string GetOrderName(int orderId) => "";
             private void SaveOrderName(string orderName) { }
@@ -44,6 +42,95 @@ public class RestatingCommentTests
             private void SaveOrderName(string orderName) { }
         }
         """).RunAsync();
+
+    [Fact]
+    public Task Regions_AreReportedButNeverRewritten()
+    {
+        // SLOP0013 has no fix: removing a team's regions, or turning them into comments, is not better for that team.
+        const string source = """
+            public class Account
+            {
+                {|SLOP0013:#region Fields|}
+
+                private int _a;
+
+                {|SLOP0013:#endregion|}
+            }
+            """;
+        return Test(source, source).RunAsync();
+    }
+
+    [Fact]
+    public Task AaaRemoval_LeavesNoBlankLineAfterBrace() => Test(
+        """
+        public class AccountTests
+        {
+            public void Works()
+            {
+                {|SLOP0012:// Arrange|}
+
+                var a = 1;
+
+                {|SLOP0012:// Act|}
+                var b = a + 1;
+
+                {|SLOP0012:// Assert|}
+
+            }
+        }
+        """,
+        """
+        public class AccountTests
+        {
+            public void Works()
+            {
+                var a = 1;
+
+                var b = a + 1;
+            }
+        }
+        """).RunAsync();
+
+    [Fact]
+    public Task SectionHeadingsAndOneWordLabels_AreKept()
+    {
+        const string source = """
+            using System.Collections.Generic;
+
+            public class Extended
+            {
+                public int? RestrictedDateListId { get; set; }
+                public List<string> CustomerSecurityDetails { get; } = new();
+            }
+
+            public class ReferenceDataService
+            {
+                public void Load(Extended extendedHorizonDbo, string passengers)
+                {
+                    // Get restricted dates
+                    if (extendedHorizonDbo.RestrictedDateListId.HasValue)
+                    {
+                        var dates = Fetch(extendedHorizonDbo.RestrictedDateListId.Value);
+                        Store(dates);
+                    }
+
+                    // Security details
+                    foreach (var securityDetail in extendedHorizonDbo.CustomerSecurityDetails)
+                    {
+                        Store(securityDetail);
+                        Store(securityDetail);
+                    }
+
+                    // passengers
+                    Store(passengers);
+                }
+
+                private string Fetch(int id) => "";
+                private void Store(string value) { }
+            }
+            """;
+        return Test(source, source).RunAsync();
+    }
 
     [Fact]
     public Task MeaningfulCommentsDirectivesAndMultilineBlocks_AreKept()
@@ -77,6 +164,14 @@ public class RestatingCommentTests
             }
             """;
         return Test(source, source).RunAsync();
+    }
+
+    [Fact]
+    public void Regions_AreOffByDefault()
+    {
+        // Many teams use regions on purpose: SLOP0013 reports nothing until a repo turns it on.
+        var region = new RestatingCommentAnalyzer().SupportedDiagnostics.Single(d => d.Id == RestatingCommentAnalyzer.RegionDiagnosticId);
+        Assert.False(region.IsEnabledByDefault);
     }
 
     private static CSharpCodeFixTest<RestatingCommentAnalyzer, RestatingCommentCodeFix, DefaultVerifier> Test(string source, string fixedSource) =>
