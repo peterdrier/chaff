@@ -146,22 +146,22 @@ public class NameLengthTests
     [Theory]
     [InlineData("/ChaffNameBaseline.txt")]
     [InlineData("/tests/NameBaseline.txt")]
-    public Task BaselinedNames_AreNotReported(string baselinePath)
+    public Task LegacyAdditionalFiles_DoNotSuppressNamingDiagnostics(string baselinePath)
     {
         var test = Test("""
             namespace Shop.Orders
             {
                 public class OrderService
                 {
-                    public void ValidateAndSave() { }
-                    public void LoadAllActiveCustomerOrdersForCurrentQuarterAsync() { }
+                    public void [|ValidateAndSave|]() { }
+                    public void [|LoadAllActiveCustomerOrdersForCurrentQuarterAsync|]() { }
                     public void [|PersistAndNotify|]() { }
                 }
             }
 
             public class Global
             {
-                public void CheckAndRetry() { }
+                public void [|CheckAndRetry|]() { }
             }
             """);
         test.TestState.AdditionalFiles.Add((

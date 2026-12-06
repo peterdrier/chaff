@@ -32,7 +32,7 @@ Chaff is a development dependency (`PrivateAssets="all"`): it runs at build time
 | [SLOP0004](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0004.md) | Testing | None | A parameterized test that `switch`es or branches on its own parameter (once per test) |
 | [SLOP0005](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0005.md) | Testing | None | A throw assertion that only checks a broad exception type |
 | [SLOP0006](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0006.md) | Comments | None | A `//` comment that restates the next statement, or an ASCII divider |
-| [SLOP0007](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0007.md) | Naming | None | Sentence-length method or test names, or `And` joining two actions. Supports a baseline file |
+| [SLOP0007](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0007.md) | Naming | None | Sentence-length method or test names, or `And` joining two actions |
 | [SLOP0008](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0008.md) | Structure | None | A hand-written `partial` type split across files |
 | [SLOP0009](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0009.md) | Design | None | A dead speculative optional parameter on a private or internal method |
 | [SLOP0010](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0010.md) | Messages | None | A failure message that joins causes with `or` ("invalid or expired") |
@@ -72,13 +72,6 @@ dotnet build
 ```
 
 > **`WarningsNotAsErrors` turns the fix off.** `dotnet format analyzers` silently skips every diagnostic ID listed in `<WarningsNotAsErrors>`. It reports "Formatted 0 of N files" and exits 0. That bites exactly the projects that raise SLOP rules to `warning` under `TreatWarningsAsErrors` and exempt them from erroring. Remove the IDs from `WarningsNotAsErrors` for the format run, then put them back.
-
-### Existing codebases
-
-SLOP0007 accepts a baseline of names you have already accepted as debt: an AdditionalFile named `ChaffNameBaseline.txt` (or `NameBaseline.txt`), one `Namespace.Type.Method` per line. See [SLOP0007](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0007.md#baseline-for-existing-code). SLOP0007 started as a port of Humans' HUM0042/43, but differs: test names do not count the method-under-test segment, and a noun-joining `And` is allowed.
-
-### Mandatory-doc repositories
-
 
 ## Build
 
