@@ -27,12 +27,12 @@ Chaff is a development dependency (`PrivateAssets="all"`): it runs at build time
 | ID | Category | Code fix | What it flags |
 |---|---|---|---|
 | [SLOP0001](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0001.md) | Comments | Removes the redundant docs; never leaves a block without `<summary>` | A `<summary>`/`<param>`/`<typeparam>`/`<returns>`/`<value>` that only restates the declaration, including GhostDoc output |
-| [SLOP0002](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0002.md) | Comments | `<inheritdoc />`, only when the base already says everything | An override or interface implementation that rewrites its documented base's docs |
+| [SLOP0002](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0002.md) | Comments | `<inheritdoc />`, only when the base already says everything | An override or implementation whose doc only paraphrases its documented base |
 | [SLOP0003](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0003.md) | Async | **None** (it would change when exceptions surface) | A trivial `async`/`await` pass-through |
-| [SLOP0004](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0004.md) | Testing | None | A parameterized test that `switch`es or branches on its own parameter |
+| [SLOP0004](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0004.md) | Testing | None | A parameterized test that `switch`es or branches on its own parameter (once per test) |
 | [SLOP0005](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0005.md) | Testing | None | A throw assertion that only checks a broad exception type |
 | [SLOP0006](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0006.md) | Comments | Deletes the line, tidies blank lines | A `//` comment that restates the next statement, or an ASCII divider |
-| [SLOP0007](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0007.md) | Naming | None | Sentence-length method or test names, or `And` joining two actions |
+| [SLOP0007](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0007.md) | Naming | None | Sentence-length method or test names, or `And` joining two actions. Supports a baseline file |
 | [SLOP0008](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0008.md) | Structure | None | A hand-written `partial` type split across files |
 | [SLOP0009](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0009.md) | Design | Removes a default value no caller relies on | A dead speculative optional parameter on a private or internal method |
 | [SLOP0010](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0010.md) | Messages | None | A failure message that joins causes with `or` ("invalid or expired") |
@@ -65,7 +65,7 @@ Each fix is judged by its worst case, not by how often it is right. That is why 
 Documentation and comment fixes cannot cause runtime bugs, but they still must not break a build or lose information:
 
 - **SLOP0001** never leaves a doc block without a `<summary>`.
-- **SLOP0002** never replaces docs with an `<inheritdoc />` that inherits less.
+- **SLOP0002** reports only docs that paraphrase their base, and never replaces a block with an `<inheritdoc />` that inherits less.
 - **SLOP0013** keeps a region's name as a comment.
 - The comment fixes never leave stray blank lines.
 
@@ -77,6 +77,12 @@ Fix one rule at a time, then build and run your tests:
 dotnet format analyzers --diagnostics SLOP0001 --severity info
 dotnet build
 ```
+
+> **`WarningsNotAsErrors` turns the fix off.** `dotnet format analyzers` silently skips every diagnostic ID listed in `<WarningsNotAsErrors>`. It reports "Formatted 0 of N files" and exits 0. That bites exactly the projects that raise SLOP rules to `warning` under `TreatWarningsAsErrors` and exempt them from erroring. Remove the IDs from `WarningsNotAsErrors` for the format run, then put them back.
+
+### Existing codebases
+
+SLOP0007 accepts a baseline of names you have already accepted as debt: an AdditionalFile named `ChaffNameBaseline.txt` (or `NameBaseline.txt`), one `Namespace.Type.Method` per line. See [SLOP0007](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0007.md#baseline-for-existing-code). SLOP0007 started as a port of Humans' HUM0042/43, but differs: test names do not count the method-under-test segment, and a noun-joining `And` is allowed.
 
 ### Mandatory-doc repositories
 
