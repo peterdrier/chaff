@@ -4,6 +4,8 @@ using System.Linq;
 using System.Text.RegularExpressions;
 using System.Threading;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Text;
 
 namespace Chaff;
 
@@ -12,17 +14,13 @@ internal static class InheritedDocs
 {
     private const RegexOptions Options = RegexOptions.Compiled | RegexOptions.CultureInvariant;
 
-    private static readonly Regex PairedElement = new(@"<(\w+)\b([^>]*?)>(.*?)</\1>", Options | RegexOptions.Singleline);
-    private static readonly Regex EmptyElement = new(@"<(\w+)\b([^>]*?)/>", Options);
     private static readonly Regex Exterior = new(@"^\s*///", Options | RegexOptions.Multiline);
     private static readonly Regex AttributeValue = new(@"\w+\s*=\s*""([^""]*)""", Options);
     private static readonly Regex Tag = new("<[^>]*>", Options);
-    private static readonly Regex NameOrCref = new(@"\b(name|cref)\s*=\s*""([^""]*)""", Options);
     private static readonly Regex Cref = new(@"\bcref\s*=\s*""([^""]*)""", Options);
-    private static readonly Regex NeverReplaced = new(@"<(remarks|exception|example)\b", Options);
 
     /// <summary>The members <paramref name="symbol"/> overrides or implements; empty when it does neither.</summary>
-    public static IReadOnlyList<ISymbol> Bases(ISymbol symbol)
+    private static IReadOnlyList<ISymbol> Bases(ISymbol symbol)
     {
         var result = new List<ISymbol>();
         var overridden = symbol switch
@@ -58,33 +56,16 @@ internal static class InheritedDocs
     }
 
     /// <summary>The doc comment text of a member declared in source; empty when it has none.</summary>
-    public static string Text(ISymbol symbol, CancellationToken ct)
+    private static string Text(ISymbol symbol, CancellationToken ct)
     {
         var parts = new List<string>();
         foreach (var declaration in DocComments.Declarations(symbol.OriginalDefinition, ct))
         {
             if (DocComments.Find(declaration, ct) is { } block)
-                parts.Add(Exterior.Replace(block.Text, " "));
+                parts.Add(block.Text);
         }
 
-        return string.Join(" ", parts);
-    }
-
-    /// <summary>
-    /// The per-symbol half of SLOP0002's report condition: <paramref name="symbol"/> overrides or implements members
-    /// that are all declared in source, and at least one of them is documented. A base in a referenced assembly is
-    /// skipped: a command-line build cannot read its docs, and framework text (TagHelper.Order) rarely says what the
-    /// implementation's own doc does.
-    /// </summary>
-    public static bool ShouldInherit(ISymbol symbol, CancellationToken ct, out IReadOnlyList<string> baseTexts)
-    {
-        baseTexts = Array.Empty<string>();
-        var bases = Bases(symbol);
-        if (bases.Count == 0 || bases.Any(b => !b.OriginalDefinition.Locations.Any(l => l.IsInSource)))
-            return false;
-
-        baseTexts = bases.Select(b => Text(b, ct)).ToList();
-        return baseTexts.Any(t => t.Trim().Length > 0);
+        return string.Join("\n", parts);
     }
 
     /// <summary>
@@ -94,9 +75,43 @@ internal static class InheritedDocs
     public static bool Reports(ISymbol symbol, string block, CancellationToken ct, out IReadOnlyList<string> baseTexts)
     {
         baseTexts = Array.Empty<string>();
-        return !block.Contains("<inheritdoc")
-            && ShouldInherit(symbol, ct, out baseTexts)
-            && IsParaphraseOfBase(symbol, block, baseTexts);
+        if (symbol.Kind is not (SymbolKind.Method or SymbolKind.Property or SymbolKind.Event)
+            || block.Contains("<inheritdoc"))
+            return false;
+
+        var bases = Bases(symbol);
+        if (bases.Count == 0 || bases.Any(b => !b.OriginalDefinition.Locations.Any(l => l.IsInSource)))
+            return false;
+
+        baseTexts = bases.Select(b => Text(b, ct)).ToList();
+        if (baseTexts.All(string.IsNullOrWhiteSpace))
+            return false;
+
+        var declaration = RedundantDocAnalyzer.DeclarationWords(symbol);
+        var elements = Elements(block).ToList();
+        return elements.Count > 0 && baseTexts.Any(text =>
+        {
+            var baseElements = Elements(text).ToLookup(element => element.Key, element => element.Text);
+            return elements.All(element => baseElements[element.Key].Any(baseElement =>
+                IsParaphraseOfBase(symbol, declaration, element.Text, Prose(element.Text), baseElement)));
+        });
+    }
+
+    private static IEnumerable<(string Key, string Text)> Elements(string block)
+    {
+        foreach (var doc in DocComments.Parse(block))
+        {
+            foreach (var element in doc.Content.OfType<XmlElementSyntax>())
+            {
+                if (element.ContainsDiagnostics || element.StartTag.Name.Prefix is not null)
+                    continue;
+
+                var tag = element.StartTag.Name.LocalName.ValueText;
+                var name = element.StartTag.Attributes.OfType<XmlNameAttributeSyntax>()
+                    .FirstOrDefault()?.Identifier.Identifier.ValueText;
+                yield return (tag + ":" + name, Exterior.Replace(element.ToString(), " "));
+            }
+        }
     }
 
     /// <summary>
@@ -105,14 +120,11 @@ internal static class InheritedDocs
     /// the base docs or the declaration; and every <c>cref</c> names the member itself or something the base docs name.
     /// An implementation doc that adds a fact ("Deletes only temporary entries", "resets on Clear") is documentation, not slop.
     /// </summary>
-    public static bool IsParaphraseOfBase(ISymbol symbol, string block, IReadOnlyList<string> baseTexts)
+    private static bool IsParaphraseOfBase(
+        ISymbol symbol, RedundantDocAnalyzer.KnownWords declaration, string content, string prose, string baseRaw)
     {
-        var baseRaw = string.Join(" ", baseTexts);
         var baseWords = new HashSet<string>(StringComparer.Ordinal);
         AddWords(baseWords, baseRaw);
-
-        var declaration = RedundantDocAnalyzer.DeclarationWords(symbol);
-        var content = Exterior.Replace(block, " ");
 
         foreach (Match cref in Cref.Matches(content))
         {
@@ -123,8 +135,6 @@ internal static class InheritedDocs
                 && baseRaw.IndexOf(target, StringComparison.Ordinal) < 0)
                 return false;
         }
-
-        var prose = RedundantDocAnalyzer.StripBoilerplate(WordTokenizer.NormalizeText(Tag.Replace(content, " ")));
 
         foreach (var compound in WordTokenizer.CompoundIdentifiers(prose))
         {
@@ -146,72 +156,55 @@ internal static class InheritedDocs
                 return false;
         }
 
+        var baseProse = Prose(baseRaw);
+        return PreservesOrder(WordTokenizer.Words(prose).Select(WordTokenizer.Stem),
+                WordTokenizer.Words(baseProse).Select(WordTokenizer.Stem))
+            && PreservesOrder(WordTokenizer.Numbers(prose), WordTokenizer.Numbers(baseProse));
+    }
+
+    private static string Prose(string content) =>
+        RedundantDocAnalyzer.StripBoilerplate(WordTokenizer.NormalizeText(Tag.Replace(content, " ")));
+
+    private static bool PreservesOrder(IEnumerable<string> words, IEnumerable<string> baseWords)
+    {
+        var sequence = baseWords.Where(word => word is not ("a" or "an" or "the")).ToList();
+        var shared = new HashSet<string>(sequence, StringComparer.Ordinal);
+        var index = 0;
+        foreach (var word in words)
+        {
+            if (!shared.Contains(word))
+                continue;
+
+            while (index < sequence.Count && sequence[index] != word)
+                index++;
+            if (index == sequence.Count)
+                return false;
+            index++;
+        }
+
         return true;
     }
 
-    /// <summary>
-    /// True when replacing <paramref name="block"/> with <c>&lt;inheritdoc /&gt;</c> loses nothing. Each element either
-    /// restates the declaration (SLOP0001), or uses only words the base's matching element has (same tag, same
-    /// name or cref). Nothing else (a plain comment, a directive, stray text) may sit in the block.
-    /// </summary>
-    public static bool IsCoveredByBase(ISymbol symbol, string block, IReadOnlyList<string> baseTexts)
+    /// <summary>Replacing an identical summary from the sole source base preserves its text and the line count.</summary>
+    public static bool IsCoveredByBase(string block, IReadOnlyList<string> baseTexts)
     {
-        // A remarks, exception or example block is never replaced, even when its words are all in the base.
-        if (baseTexts.Count == 0 || NeverReplaced.IsMatch(block))
+        if (baseTexts.Count != 1
+            || !string.Equals(block, baseTexts[0], StringComparison.Ordinal)
+            || SourceText.From(block).Lines.Count != 1)
             return false;
 
-        var baseElements = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
-        foreach (var text in baseTexts)
-        {
-            foreach (var (key, body) in Elements(text))
-            {
-                if (!baseElements.TryGetValue(key, out var words))
-                    baseElements[key] = words = new HashSet<string>(StringComparer.Ordinal);
-                AddWords(words, body);
-            }
-        }
+        var doc = DocComments.Parse(block).FirstOrDefault();
+        if (doc is null || doc.ContainsDiagnostics)
+            return false;
 
-        var content = Exterior.Replace(block, " ");
-        foreach (Match element in PairedElement.Matches(content))
-        {
-            var tag = element.Groups[1].Value;
-            if (RedundantDocAnalyzer.IsJudgedTag(tag)
-                && RedundantDocAnalyzer.IsRedundant(symbol, tag, element.Groups[2].Value, element.Groups[3].Value))
-                continue;
-
-            if (!baseElements.TryGetValue(Key(tag, element.Groups[2].Value), out var baseWords))
-                return false;
-
-            var words = new HashSet<string>(StringComparer.Ordinal);
-            AddWords(words, element.Groups[3].Value);
-            if (!words.All(baseWords.Contains))
-                return false;
-        }
-
-        foreach (Match element in EmptyElement.Matches(PairedElement.Replace(content, " ")))
-        {
-            if (!baseElements.ContainsKey(Key(element.Groups[1].Value, element.Groups[2].Value)))
-                return false;
-        }
-
-        var rest = EmptyElement.Replace(PairedElement.Replace(content, " "), " ");
-        return rest.Trim().Length == 0;
-    }
-
-    private static IEnumerable<(string Key, string Body)> Elements(string text)
-    {
-        var content = Exterior.Replace(text, " ");
-        foreach (Match element in PairedElement.Matches(content))
-            yield return (Key(element.Groups[1].Value, element.Groups[2].Value), element.Groups[3].Value);
-        foreach (Match element in EmptyElement.Matches(PairedElement.Replace(content, " ")))
-            yield return (Key(element.Groups[1].Value, element.Groups[2].Value), "");
-    }
-
-    /// <summary>`param:id`, `exception:InvalidOperationException`, `summary`: crefs reduced to their last name, so source and metadata agree.</summary>
-    private static string Key(string tag, string attributes)
-    {
-        var name = NameOrCref.Match(attributes);
-        return name.Success ? tag + ":" + LastName(name.Groups[2].Value) : tag;
+        var elements = doc.Content.Where(node => node is not XmlTextSyntax text || !string.IsNullOrWhiteSpace(text.ToString())).ToList();
+        return elements.Count == 1
+            && elements[0] is XmlElementSyntax summary
+            && summary.StartTag.Name.Prefix is null
+            && summary.StartTag.Name.LocalName.ValueText == "summary"
+            && summary.StartTag.Attributes.Count == 0
+            && summary.Content.All(node => node is XmlTextSyntax)
+            && !string.IsNullOrWhiteSpace(summary.Content.ToString());
     }
 
     /// <summary><c>M:Ns.Type.Method(System.Int32)</c> and <c>Type.Method{T}</c> both become <c>Method</c>.</summary>

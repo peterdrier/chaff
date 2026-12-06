@@ -114,7 +114,7 @@ public sealed class BroadExceptionAssertionAnalyzer : DiagnosticAnalyzer
             return;
         }
 
-        if (IsFluentThrow(invocation, method))
+        if (IsFluentThrow(method))
         {
             if (!IsFluentChainedOrAssigned(invocation, context.SemanticModel, context.CancellationToken))
                 context.ReportDiagnostic(Diagnostic.Create(Rule, invocation.GetLocation(), exceptionType.Name, Advice(invocation, exceptionType, context.SemanticModel, context.CancellationToken)));
@@ -151,31 +151,18 @@ public sealed class BroadExceptionAssertionAnalyzer : DiagnosticAnalyzer
 
     private static bool IsAssertThrows(IMethodSymbol method) =>
         AssertThrowMethods.Contains(method.Name)
-        && method.ContainingType is { Name: "Assert" };
+        && method.ContainingType is { Name: "Assert" } type
+        && type.ContainingNamespace.ToDisplayString() is "Xunit" or "NUnit.Framework" or "Microsoft.VisualStudio.TestTools.UnitTesting";
 
-    private static bool IsFluentThrow(InvocationExpressionSyntax invocation, IMethodSymbol method)
+    private static bool IsFluentThrow(IMethodSymbol method)
     {
         if (!FluentThrowMethods.Contains(method.Name))
             return false;
 
-        if (method.ContainingNamespace is { } ns)
-        {
-            var nsName = ns.ToDisplayString();
-            if (nsName.StartsWith("FluentAssertions", StringComparison.Ordinal)
-                || nsName.StartsWith("AwesomeAssertions", StringComparison.Ordinal))
-                return true;
-        }
-
-        if (method.ContainingType?.Name.EndsWith("Assertions", StringComparison.Ordinal) == true)
-            return true;
-
-        return invocation.Expression is MemberAccessExpressionSyntax
-        {
-            Expression: InvocationExpressionSyntax
-            {
-                Expression: MemberAccessExpressionSyntax { Name.Identifier.ValueText: "Should" }
-            }
-        };
+        var ns = method.ContainingNamespace.ToDisplayString();
+        return ns is "FluentAssertions" or "AwesomeAssertions"
+            || ns.StartsWith("FluentAssertions.", StringComparison.Ordinal)
+            || ns.StartsWith("AwesomeAssertions.", StringComparison.Ordinal);
     }
 
     private static bool IsResultDiscarded(InvocationExpressionSyntax invocation, SemanticModel semanticModel, System.Threading.CancellationToken ct)

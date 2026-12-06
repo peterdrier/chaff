@@ -23,28 +23,145 @@ public class RewrittenInheritedDocTests
         """;
 
     [Fact]
-    public Task RewrittenDocs_BecomeInheritdoc() => Test(
+    public Task ExactSingleLineSummary_BecomesInheritdoc() => Test(
         Base + """
-        public class Repository : Handler, IRepository
+        public class RecordHandler : Handler
         {
-            [|/// <summary>Loads the entry.</summary>
-            /// <returns>The entry.</returns>|]
-            public string Load() => "";
-
-            [|/// <summary>Handles it.</summary>|]
+            [|/// <summary>Runs once per record.</summary>|]
             public override void Handle() { }
         }
         """,
         Base + """
-        public class Repository : Handler, IRepository
+        public class RecordHandler : Handler
         {
-            /// <inheritdoc />
-            public string Load() => "";
-
             /// <inheritdoc />
             public override void Handle() { }
         }
         """).RunAsync();
+
+    [Fact]
+    public Task RewrittenDocs_AreReportedWithoutAFix()
+    {
+        const string source = Base + """
+            public class Repository : Handler, IRepository
+            {
+                [|/// <summary>Loads the entry.</summary>
+                /// <returns>The entry.</returns>|]
+                public string Load() => "";
+
+                [|/// <summary>Handles it.</summary>|]
+                public override void Handle() { }
+            }
+            """;
+        return Test(source, source).RunAsync();
+    }
+
+    [Fact]
+    public Task ReversedOperands_AreNotAParaphrase()
+    {
+        const string source = """
+            public interface ICopier
+            {
+                /// <summary>Copy source to destination.</summary>
+                void Copy(string source, string destination);
+            }
+
+            public class Copier : ICopier
+            {
+                /// <summary>Copy destination to source.</summary>
+                public void Copy(string source, string destination) { }
+            }
+            """;
+        return Test(source, source).RunAsync();
+    }
+
+    [Fact]
+    public Task SummaryOrderCannotBorrowWordsFromParameterDocs()
+    {
+        const string source = """
+            public interface ICopier
+            {
+                /// <summary>Copies source to destination.</summary>
+                /// <param name="source">The source path.</param>
+                /// <param name="destination">The output path.</param>
+                void Copy(string source, string destination);
+            }
+
+            public class Copier : ICopier
+            {
+                /// <summary>Copies destination from source path.</summary>
+                public void Copy(string source, string destination) { }
+            }
+            """;
+        return Test(source, source).RunAsync();
+    }
+
+    [Fact]
+    public Task RepeatedArticlesDoNotPreventAParaphraseReport()
+    {
+        const string source = """
+            public interface IRepository
+            {
+                /// <summary>Deletes the entry.</summary>
+                void Delete(int id);
+            }
+
+            public class Repository : IRepository
+            {
+                [|/// <summary>Deletes the entry for the id.</summary>|]
+                public void Delete(int id) { }
+            }
+            """;
+        return Test(source, source).RunAsync();
+    }
+
+    [Fact]
+    public Task MultiplePossibleBases_PreventAutomaticReplacement()
+    {
+        const string source = """
+            public interface IImmediate
+            {
+                /// <summary>Writes to disk immediately.</summary>
+                void Save();
+            }
+
+            public interface IBuffered
+            {
+                /// <summary>Buffers changes in memory.</summary>
+                void Save();
+            }
+
+            public class Repository : IImmediate, IBuffered
+            {
+                [|/// <summary>Writes to disk immediately.</summary>|]
+                public void Save() { }
+            }
+            """;
+        return Test(source, source).RunAsync();
+    }
+
+    [Fact]
+    public Task IdenticalMultiLineSummaries_AreReportedWithoutAFix()
+    {
+        const string source = """
+            public interface IRepository
+            {
+                /// <summary>
+                /// Loads the entry from disk.
+                /// </summary>
+                string Load();
+            }
+
+            public class Repository : IRepository
+            {
+                [|/// <summary>
+                /// Loads the entry from disk.
+                /// </summary>|]
+                public string Load() => "";
+            }
+            """;
+        return Test(source, source).RunAsync();
+    }
 
     [Fact]
     public Task InheritdocAndOwnMembers_AreKept()
@@ -86,15 +203,13 @@ public class RewrittenInheritedDocTests
     }
 
     [Fact]
-    public Task WordsFromADifferentBaseElement_DoNotCount()
+    public Task RemarksWithoutMatchingBaseElement_AreKept()
     {
-        // A paraphrase, so it is reported; but the fix never replaces a <remarks>, and "cache" comes from the base
-        // <summary>, not from a base <remarks>.
         const string source = Base + """
             public class Repository : Handler, IRepository
             {
-                [|/// <summary>Loads the entry.</summary>
-                /// <remarks>Reads through the cache.</remarks>|]
+                /// <summary>Loads the entry.</summary>
+                /// <remarks>Reads through the cache.</remarks>
                 public string Load() => "";
 
                 public override void Handle() { }

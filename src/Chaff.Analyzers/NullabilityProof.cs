@@ -4,6 +4,7 @@ using System.Threading;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Operations;
 
 namespace Chaff;
 
@@ -96,7 +97,11 @@ internal static class NullabilityProof
                 return true;
 
             case SyntaxKind.AddExpression:
-                return model.GetTypeInfo(expression, ct).Type?.SpecialType == SpecialType.System_String;
+                return model.GetOperation(expression, ct) is IBinaryOperation
+                {
+                    OperatorMethod: null,
+                    Type.SpecialType: SpecialType.System_String,
+                };
         }
 
         // Constants: nameof(...), const strings.
@@ -168,7 +173,12 @@ internal static class NullabilityProof
                 {
                     SyntaxKind.SimpleAssignmentExpression => assignment.RefKeyword() is false && IsTrustedValue(assignment.Right, model, depth, ct),
                     SyntaxKind.CoalesceAssignmentExpression => IsTrustedValue(assignment.Right, model, depth, ct),
-                    SyntaxKind.AddAssignmentExpression => model.GetTypeInfo(assignment, ct).Type?.SpecialType == SpecialType.System_String,
+                    SyntaxKind.AddAssignmentExpression => model.GetOperation(assignment, ct) is ICompoundAssignmentOperation
+                    {
+                        OperatorMethod: null,
+                        Type.SpecialType: SpecialType.System_String,
+                        Value: var operand,
+                    } && operand.Type?.TypeKind != TypeKind.Dynamic,
                     _ => false,
                 };
 

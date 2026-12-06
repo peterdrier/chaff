@@ -7,30 +7,76 @@ namespace Chaff.Tests;
 public class RedundantNullCoalescingTests
 {
     [Fact]
-    public Task InterpolationEmptyCoalesce_IsSimplified() => Test(
+    public Task InterpolationEmptyCoalesce_IsReported() => Test(
         """
         #nullable enable
+        using static System.String;
+
         public class Formatter
         {
             public string Format(string? name, string? title)
             {
                 var a = $"Hello {[|name ?? ""|]}";
                 var b = $"Title: {[|title ?? string.Empty|]}";
-                var c = $"Paren: {([|name ?? ""|])}";
+                var c = $"Paren: {([|name ?? Empty|])}";
                 return a + b + c;
             }
         }
-        """,
+        """).RunAsync();
+
+    [Fact]
+    public Task InterpolationCoalesce_WithCallerArgumentExpression_IsReported() => Test(
         """
         #nullable enable
+        using System;
+        using System.Runtime.CompilerServices;
+
+        namespace System.Runtime.CompilerServices
+        {
+            [AttributeUsage(AttributeTargets.Parameter)]
+            internal sealed class CallerArgumentExpressionAttribute : Attribute
+            {
+                public CallerArgumentExpressionAttribute(string parameterName) { }
+            }
+        }
+
         public class Formatter
         {
-            public string Format(string? name, string? title)
+            public string Format(string? name) => Capture($"{[|name ?? ""|]}");
+
+            private static string Capture(
+                string text,
+                [CallerArgumentExpression(nameof(text))] string expression = "") => expression;
+        }
+        """).RunAsync();
+
+    [Fact]
+    public Task OnlyBuiltInStringConcatenation_IsTrusted() => Test(
+        """
+        #nullable enable
+        public class Text
+        {
+            public static string operator +(Text left, string right) => null!;
+            public static string operator +(string left, Text right) => null!;
+        }
+
+        public class Formatter
+        {
+            public string Format(string? name, Text text)
             {
-                var a = $"Hello {name}";
-                var b = $"Title: {title}";
-                var c = $"Paren: {(name)}";
-                return a + b + c;
+                var builtIn = "prefix" + name;
+                var userDefined = text + "suffix";
+                var builtInAssignment = "";
+                builtInAssignment += name;
+                var userDefinedAssignment = "";
+                userDefinedAssignment += text;
+
+                return ([|builtIn ?? "fallback"|])
+                    + ([|builtInAssignment ?? "fallback"|])
+                    + (userDefined ?? "fallback")
+                    + (userDefinedAssignment ?? "fallback")
+                    + ((text + "suffix") ?? "fallback")
+                    + (text + "suffix")?.Trim();
             }
         }
         """).RunAsync();
@@ -52,11 +98,11 @@ public class RedundantNullCoalescingTests
                 public string Format(Money? money) => $"{money ?? ""}";
             }
             """;
-        return Test(source, source).RunAsync();
+        return Test(source).RunAsync();
     }
 
     [Fact]
-    public Task FlowProvenNullChecks_AreFlaggedWithoutFix()
+    public Task FlowProvenNullChecks_AreFlagged()
     {
         const string source = """
             #nullable enable
@@ -108,7 +154,7 @@ public class RedundantNullCoalescingTests
                 }
             }
             """;
-        return Test(source, source).RunAsync();
+        return Test(source).RunAsync();
     }
 
     [Fact]
@@ -165,7 +211,7 @@ public class RedundantNullCoalescingTests
                 private Box Load() => null!;
             }
             """;
-        return Test(source, source).RunAsync();
+        return Test(source).RunAsync();
     }
 
     [Fact]
@@ -209,7 +255,7 @@ public class RedundantNullCoalescingTests
                 private void Fill(ref Box box) { }
             }
             """;
-        return Test(source, source).RunAsync();
+        return Test(source).RunAsync();
     }
 
     [Fact]
@@ -252,7 +298,7 @@ public class RedundantNullCoalescingTests
                 }
             }
             """;
-        return Test(source, source).RunAsync();
+        return Test(source).RunAsync();
     }
 
     [Fact]
@@ -272,7 +318,7 @@ public class RedundantNullCoalescingTests
                 }
             }
             """;
-        return Test(source, source).RunAsync();
+        return Test(source).RunAsync();
     }
 
     [Fact]
@@ -306,7 +352,7 @@ public class RedundantNullCoalescingTests
                 private string Legacy(string name) => name ?? "fallback";
             }
             """;
-        return Test(source, source).RunAsync();
+        return Test(source).RunAsync();
     }
 
     [Fact]
@@ -340,7 +386,7 @@ public class RedundantNullCoalescingTests
                 }
             }
             """;
-        return Test(source, source).RunAsync();
+        return Test(source).RunAsync();
     }
 
     [Fact]
@@ -382,13 +428,13 @@ public class RedundantNullCoalescingTests
                 public string? CssClass(TagHelperOutput output) => output.Attributes["class"]?.Value?.ToString();
 
                 // Fixing the first '?.' would make Category non-null by flow and flag the second on the next pass.
-                // Neither is reported (Category is unchecked), and SLOP0011 has no fix for '?.' at all.
+                // Category is unchecked, so neither is reported.
                 public string Describe(Entry e) => (e.Category?.Name ?? "") + (e.Category?.Slug ?? "");
             }
             """;
-        return Test(source, source).RunAsync();
+        return Test(source).RunAsync();
     }
 
-    private static CSharpCodeFixTest<RedundantNullCoalescingAnalyzer, RedundantNullCoalescingCodeFix, DefaultVerifier> Test(string source, string fixedSource) =>
-        new() { TestCode = source, FixedCode = fixedSource };
+    private static CSharpCodeFixTest<RedundantNullCoalescingAnalyzer, EmptyCodeFixProvider, DefaultVerifier> Test(string source) =>
+        new() { TestCode = source };
 }

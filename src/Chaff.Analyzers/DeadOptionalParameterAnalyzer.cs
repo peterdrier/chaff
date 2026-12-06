@@ -13,7 +13,6 @@ namespace Chaff;
 public sealed class DeadOptionalParameterAnalyzer : DiagnosticAnalyzer
 {
     public const string DiagnosticId = "SLOP0009";
-    internal const string CanRemoveDefaultProperty = "CanRemoveDefault";
 
     private static readonly DiagnosticDescriptor Rule = new(
         DiagnosticId,
@@ -45,10 +44,8 @@ public sealed class DeadOptionalParameterAnalyzer : DiagnosticAnalyzer
         var eligibleMethods = new ConcurrentBag<IMethodSymbol>();
         var usageMap = new ConcurrentDictionary<IMethodSymbol, MethodUsage>(SymbolEqualityComparer.Default);
 
-        // Call sites the binder cannot see: `dynamic` member calls, and code in inactive #if branches (another
-        // configuration or target framework may compile them). Methods named there are never offered the fix.
+        // A dynamically bound call may use an optional argument without an invocation target.
         var dynamicNames = new ConcurrentDictionary<string, byte>(StringComparer.Ordinal);
-        var disabledText = new ConcurrentBag<string>();
 
         // Every invocation in the build lands here: reject methods with no defaults first, and check eligibility
         // (an AllInterfaces scan) once per method, not once per call.
@@ -60,15 +57,6 @@ public sealed class DeadOptionalParameterAnalyzer : DiagnosticAnalyzer
         context.RegisterOperationAction(
             ctx => dynamicNames.TryAdd(((IDynamicMemberReferenceOperation)ctx.Operation).MemberName, 0),
             OperationKind.DynamicMemberReference);
-
-        context.RegisterSyntaxTreeAction(ctx =>
-        {
-            foreach (var trivia in ctx.Tree.GetRoot(ctx.CancellationToken).DescendantTrivia(descendIntoTrivia: true))
-            {
-                if (trivia.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.DisabledTextTrivia))
-                    disabledText.Add(trivia.ToString());
-            }
-        });
 
         context.RegisterSymbolAction(ctx =>
         {
@@ -114,8 +102,6 @@ public sealed class DeadOptionalParameterAnalyzer : DiagnosticAnalyzer
                 if (dynamicNames.ContainsKey(method.Name))
                     continue;
 
-                var hiddenCallSite = disabledText.Any(t => t.IndexOf(method.Name, StringComparison.Ordinal) >= 0);
-
                 var parameters = method.Parameters;
                 for (var i = 0; i < parameters.Length; i++)
                 {
@@ -133,24 +119,19 @@ public sealed class DeadOptionalParameterAnalyzer : DiagnosticAnalyzer
                             param.Locations[0],
                             $"Optional parameter '{param.Name}' of '{method.Name}' is never passed a value other than its default; remove the dead parameter"));
                     }
-                    else if (!usage.WasOmitted(i) && CanSafelyDropDefault(parameters, i, usage, cancellationTokenType))
+                    else if (!usage.WasOmitted(i) && CanDropOptionalPrefix(parameters, i, usage, cancellationTokenType))
                     {
-                        // The fix (drop the default) must not break a call site the compiler did not bind here.
-                        var properties = !hiddenCallSite
-                            ? ImmutableDictionary<string, string?>.Empty.Add(CanRemoveDefaultProperty, "true")
-                            : ImmutableDictionary<string, string?>.Empty;
                         ctx.ReportDiagnostic(Diagnostic.Create(
                             Rule,
                             param.Locations[0],
-                            properties,
-                            $"Default value of optional parameter '{param.Name}' in '{method.Name}' is never omitted at any call site; remove the unused default"));
+                            $"Default value of optional parameter '{param.Name}' in '{method.Name}' is never omitted at any call site; review whether to remove the unused default"));
                     }
                 }
             }
         });
     }
 
-    private static bool CanSafelyDropDefault(
+    private static bool CanDropOptionalPrefix(
         ImmutableArray<IParameterSymbol> parameters,
         int index,
         MethodUsage usage,

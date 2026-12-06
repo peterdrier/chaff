@@ -7,7 +7,7 @@ namespace Chaff.Tests;
 public class DeadOptionalParameterTests
 {
     [Fact]
-    public Task UnusedDefaultValue_IsRemovedByCodeFix() => Test(
+    public Task UnusedDefaultValue_IsReported() => Test(
         """
         public class Service
         {
@@ -23,26 +23,10 @@ public class DeadOptionalParameterTests
 
             internal string Format(string s, int [|width|] = 10, bool pad = false) => s;
         }
-        """,
-        """
-        public class Service
-        {
-            public void Run()
-            {
-                Save("a", true);
-                Save("b", false);
-                Format("x", 1, true);
-                Format("y", 2);
-            }
-
-            private void Save(string name, bool force) { }
-
-            internal string Format(string s, int width, bool pad = false) => s;
-        }
         """).RunAsync();
 
     [Fact]
-    public Task NeverPassedNonDefault_IsFlaggedWithoutCodeFix()
+    public Task NeverPassedNonDefault_IsFlagged()
     {
         const string source = """
             public class Service
@@ -56,7 +40,7 @@ public class DeadOptionalParameterTests
                 private void Save(string name, bool [|force|] = false) { }
             }
             """;
-        return Test(source, source).RunAsync();
+        return Test(source).RunAsync();
     }
 
     [Fact]
@@ -94,7 +78,7 @@ public class DeadOptionalParameterTests
                 private void Uncalled(int x = 1) { }
             }
             """;
-        return Test(source, source).RunAsync();
+        return Test(source).RunAsync();
     }
 
     [Fact]
@@ -127,39 +111,10 @@ public class DeadOptionalParameterTests
                 internal void Load(int a, int b = 0) { }
             }
         }
-        """,
-        """
-        [assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Friend.Tests")]
-
-        public class Service
-        {
-            public void Run()
-            {
-                Save("a", true);
-                Import("x", "y");
-                new Hidden().Load(1, 2);
-                new Nested().Load(1, 2);
-            }
-
-            private void Save(string name, bool force) { }
-
-            // A friend assembly may omit 'code'; changing this would break it with CS7036.
-            internal void Import(string name, string? code = null) { }
-
-            private class Hidden
-            {
-                internal void Load(int a, int b) { }
-            }
-
-            internal class Nested
-            {
-                internal void Load(int a, int b = 0) { }
-            }
-        }
         """).RunAsync();
 
     [Fact]
-    public Task CallSitesInInactiveCodeOrDynamic_BlockTheFix()
+    public Task DynamicCallSitesSuppressTheDiagnostic()
     {
         const string source = """
             public class Service
@@ -174,20 +129,28 @@ public class DeadOptionalParameterTests
                     d.Load(1);
                 }
 
-                // Flagged (the compiled call never omits it), but the fix would break the NEVER_DEFINED build.
+                // Report on the active configuration only.
                 private void Save(string name, bool [|force|] = false) { }
 
                 private void Load(int a, int b = 0) { }
             }
             """;
-        return Test(source, source).RunAsync();
+        return Test(source).RunAsync();
     }
 
-    private static CSharpCodeFixTest<DeadOptionalParameterAnalyzer, DeadOptionalParameterCodeFix, DefaultVerifier> Test(string source, string fixedSource) =>
+    [Fact]
+    public Task TwoUnusedDefaults_AreReportedForManualReview() => Test(
+        """
+        public class Example
+        {
+            static void Run() => F(1, 2);
+            static void F(int [|x|] = 0, int [|y|] = 0) { }
+        }
+        """).RunAsync();
+
+    private static CSharpCodeFixTest<DeadOptionalParameterAnalyzer, EmptyCodeFixProvider, DefaultVerifier> Test(string source) =>
         new()
         {
             TestCode = source,
-            FixedCode = fixedSource,
-            CodeFixTestBehaviors = CodeFixTestBehaviors.SkipLocalDiagnosticCheck,
         };
 }

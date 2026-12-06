@@ -1,4 +1,3 @@
-using System;
 using System.Collections.Immutable;
 using System.Threading;
 using Microsoft.CodeAnalysis;
@@ -12,10 +11,6 @@ namespace Chaff;
 public sealed class RedundantNullCoalescingAnalyzer : DiagnosticAnalyzer
 {
     public const string DiagnosticId = "SLOP0011";
-    internal const string FixKindProperty = "FixKind";
-
-    /// <summary>The only fixable shape: `?? ""` inside a plain string interpolation, where null already renders as "".</summary>
-    internal const string FixInterpolationEmpty = "InterpolationEmpty";
 
     // Recursion limit when proving a local non-null through the values assigned to it.
     private const int MaxProofDepth = 4;
@@ -28,7 +23,7 @@ public sealed class RedundantNullCoalescingAnalyzer : DiagnosticAnalyzer
         defaultSeverity: DiagnosticSeverity.Info,
         isEnabledByDefault: true,
         helpLinkUri: HelpLinks.For(DiagnosticId),
-        description: "Flags `?? \"\"` / `?? string.Empty` inside string interpolations (fixable), and `??` or `?.` on expressions that nullable flow analysis proves non-null (not fixable). " +
+        description: "Flags `?? \"\"` / `?? string.Empty` inside plain string interpolations, and `??` or `?.` on expressions that nullable flow analysis proves non-null. " +
             "A non-null annotation alone is not proof: configuration POCOs, EF navigations and deserialized models are routinely null despite one. " +
             "A member, field or parameter is trusted only when it is declared nullable (`T?`) and flow analysis has seen a check; " +
             "a local only when every value assigned to it is proven or inherently non-null. " +
@@ -40,57 +35,28 @@ public sealed class RedundantNullCoalescingAnalyzer : DiagnosticAnalyzer
     {
         context.ConfigureGeneratedCodeAnalysis(GeneratedCodeAnalysisFlags.None);
         context.EnableConcurrentExecution();
-        context.RegisterSyntaxNodeAction(AnalyzeInterpolation, SyntaxKind.Interpolation);
         context.RegisterSyntaxNodeAction(AnalyzeCoalesce, SyntaxKind.CoalesceExpression);
         context.RegisterSyntaxNodeAction(AnalyzeConditionalAccess, SyntaxKind.ConditionalAccessExpression);
-    }
-
-    private static void AnalyzeInterpolation(SyntaxNodeAnalysisContext context)
-    {
-        var interpolation = (InterpolationSyntax)context.Node;
-        if (interpolation.FormatClause is not null || interpolation.AlignmentClause is not null)
-            return;
-
-        if (interpolation.Parent is not InterpolatedStringExpressionSyntax interpolatedString)
-            return;
-
-        // Only safe when producing a plain string (not FormattableString / custom SQL handlers where null != "").
-        var converted = context.SemanticModel.GetTypeInfo(interpolatedString, context.CancellationToken).ConvertedType;
-        if (converted?.SpecialType != SpecialType.System_String)
-            return;
-
-        if (UnwrapParens(interpolation.Expression) is not BinaryExpressionSyntax coalesce
-            || !coalesce.IsKind(SyntaxKind.CoalesceExpression))
-            return;
-
-        if (!IsEmptyStringExpression(coalesce.Right, context.SemanticModel, context.CancellationToken))
-            return;
-
-        // A non-string left side (say, a type with an implicit conversion to string) would format differently without the `??`.
-        if (context.SemanticModel.GetTypeInfo(coalesce.Left, context.CancellationToken).Type?.SpecialType != SpecialType.System_String)
-            return;
-
-        var properties = ImmutableDictionary<string, string?>.Empty.Add(FixKindProperty, FixInterpolationEmpty);
-        context.ReportDiagnostic(Diagnostic.Create(
-            Rule,
-            coalesce.GetLocation(),
-            properties,
-            "Remove redundant '?? \"\"' inside string interpolation; null already interpolates as an empty string"));
     }
 
     private static void AnalyzeCoalesce(SyntaxNodeAnalysisContext context)
     {
         var coalesce = (BinaryExpressionSyntax)context.Node;
-
-        // Avoid double-reporting if AnalyzeInterpolation already flags this coalesce node.
-        if (IsHandledByInterpolation(coalesce, context.SemanticModel, context.CancellationToken))
-            return;
-
-        if (!IsNullableAnalysisEnabled(context.SemanticModel, coalesce.SpanStart))
-            return;
-
         var model = context.SemanticModel;
         var ct = context.CancellationToken;
+
+        if (IsRedundantInterpolationCoalesce(coalesce, model, ct))
+        {
+            context.ReportDiagnostic(Diagnostic.Create(
+                Rule,
+                coalesce.GetLocation(),
+                "Null and the empty fallback render identically in this interpolation"));
+            return;
+        }
+
+        if (!IsNullableAnalysisEnabled(model, coalesce.SpanStart))
+            return;
+
         var left = UnwrapParens(coalesce.Left);
         var coalesceType = model.GetTypeInfo(coalesce, ct).Type;
 
@@ -199,7 +165,7 @@ public sealed class RedundantNullCoalescingAnalyzer : DiagnosticAnalyzer
             || namedInner.OriginalDefinition.SpecialType != SpecialType.System_Nullable_T;
     }
 
-    private static bool IsHandledByInterpolation(BinaryExpressionSyntax coalesce, SemanticModel model, CancellationToken ct)
+    private static bool IsRedundantInterpolationCoalesce(BinaryExpressionSyntax coalesce, SemanticModel model, CancellationToken ct)
     {
         SyntaxNode current = coalesce;
         while (current.Parent is ParenthesizedExpressionSyntax)
@@ -214,11 +180,15 @@ public sealed class RedundantNullCoalescingAnalyzer : DiagnosticAnalyzer
         if (interpolation.Parent is not InterpolatedStringExpressionSyntax interpolatedString)
             return false;
 
-        var converted = model.GetTypeInfo(interpolatedString, ct).ConvertedType;
-        if (converted?.SpecialType != SpecialType.System_String)
+        if (!IsEmptyStringExpression(coalesce.Right, model, ct))
             return false;
 
-        return IsEmptyStringExpression(coalesce.Right, model, ct);
+        // A handler or FormattableString can observe the difference between null and an empty string.
+        if (model.GetTypeInfo(interpolatedString, ct).ConvertedType?.SpecialType != SpecialType.System_String)
+            return false;
+
+        // A non-string left side could use an implicit conversion to string before interpolation.
+        return model.GetTypeInfo(coalesce.Left, ct).Type?.SpecialType == SpecialType.System_String;
     }
 
     private static bool IsEmptyStringExpression(ExpressionSyntax expression, SemanticModel model, CancellationToken ct)
@@ -227,14 +197,15 @@ public sealed class RedundantNullCoalescingAnalyzer : DiagnosticAnalyzer
         if (expression is LiteralExpressionSyntax literal && literal.IsKind(SyntaxKind.StringLiteralExpression))
             return literal.Token.ValueText.Length == 0;
 
-        if (model.GetSymbolInfo(expression, ct).Symbol is IFieldSymbol field
-            && field.Name == "Empty"
-            && field.ContainingType?.SpecialType == SpecialType.System_String)
+        var name = expression switch
         {
-            return true;
-        }
-
-        return false;
+            MemberAccessExpressionSyntax member => member.Name,
+            IdentifierNameSyntax identifier => identifier,
+            _ => null,
+        };
+        return name?.Identifier.ValueText == "Empty"
+            && model.GetSymbolInfo(expression, ct).Symbol is IFieldSymbol field
+            && field.ContainingType?.SpecialType == SpecialType.System_String;
     }
 
     private static ExpressionSyntax UnwrapParens(ExpressionSyntax expression)
