@@ -1,5 +1,4 @@
 using System.Collections.Immutable;
-using System.Linq;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Diagnostics;
 
@@ -9,6 +8,7 @@ namespace Chaff;
 public sealed class RewrittenInheritedDocAnalyzer : DiagnosticAnalyzer
 {
     public const string DiagnosticId = "SLOP0002";
+    internal const string CoveredByBaseProperty = "CoveredByBase";
 
     private static readonly DiagnosticDescriptor Rule = new(
         DiagnosticId,
@@ -17,7 +17,9 @@ public sealed class RewrittenInheritedDocAnalyzer : DiagnosticAnalyzer
         category: "Chaff.Comments",
         defaultSeverity: DiagnosticSeverity.Info,
         isEnabledByDefault: true,
-        description: "An override or interface implementation with a doc comment that has no <inheritdoc>.");
+        description: "An override or interface implementation with a doc comment that has no <inheritdoc>, where the base member is documented. " +
+            "The fix (replace with <inheritdoc />) is offered only when every element of the block restates the declaration or uses only words the base documentation already has, so no information is lost. " +
+            "Builds that do not load XML docs for referenced assemblies (csc) report against metadata bases without checking them; the IDE and dotnet format check.");
 
     public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; } = ImmutableArray.Create(Rule);
 
@@ -31,31 +33,20 @@ public sealed class RewrittenInheritedDocAnalyzer : DiagnosticAnalyzer
     private static void Analyze(SymbolAnalysisContext context)
     {
         var symbol = context.Symbol;
-        if (!symbol.IsOverride && !ImplementsInterfaceMember(symbol))
+        if (!InheritedDocs.ShouldInherit(symbol, context.Compilation, context.CancellationToken, out var baseTexts))
             return;
 
         foreach (var declaration in DocComments.Declarations(symbol, context.CancellationToken))
         {
-            if (DocComments.Find(declaration, context.CancellationToken) is { } block && !block.Text.Contains("<inheritdoc"))
-                context.ReportDiagnostic(Diagnostic.Create(Rule, Location.Create(declaration.SyntaxTree, block.Span), symbol.Name));
+            if (DocComments.Find(declaration, context.CancellationToken) is not { } block || block.Text.Contains("<inheritdoc"))
+                continue;
+
+            // The fix replaces the block, so it is offered only when the base already says everything the block does.
+            var properties = InheritedDocs.IsCoveredByBase(symbol, block.Text, baseTexts)
+                ? ImmutableDictionary<string, string?>.Empty.Add(CoveredByBaseProperty, "true")
+                : ImmutableDictionary<string, string?>.Empty;
+
+            context.ReportDiagnostic(Diagnostic.Create(Rule, Location.Create(declaration.SyntaxTree, block.Span), properties, symbol.Name));
         }
-    }
-
-    private static bool ImplementsInterfaceMember(ISymbol symbol)
-    {
-        var explicitly = symbol switch
-        {
-            IMethodSymbol method => method.ExplicitInterfaceImplementations.Length > 0,
-            IPropertySymbol property => property.ExplicitInterfaceImplementations.Length > 0,
-            IEventSymbol @event => @event.ExplicitInterfaceImplementations.Length > 0,
-            _ => false,
-        };
-        if (explicitly)
-            return true;
-
-        var type = symbol.ContainingType;
-        return type is not null && type.AllInterfaces
-            .SelectMany(i => i.GetMembers(symbol.Name))
-            .Any(member => SymbolEqualityComparer.Default.Equals(type.FindImplementationForInterfaceMember(member), symbol));
     }
 }

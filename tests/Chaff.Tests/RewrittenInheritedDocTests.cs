@@ -64,6 +64,49 @@ public class RewrittenInheritedDocTests
         return Test(source, source).RunAsync();
     }
 
+    [Fact]
+    public Task UndocumentedBase_IsNotReported()
+    {
+        // Like Swashbuckle's IExamplesProvider<T>: nothing to inherit, so <inheritdoc /> would erase the only docs.
+        const string source = """
+            public interface IExamplesProvider<T>
+            {
+                T GetExamples();
+            }
+
+            public class CreateOperatorExample : IExamplesProvider<string>
+            {
+                /// <summary>Gets the examples for create operator request.</summary>
+                /// <returns>The examples for create operator request.</returns>
+                public string GetExamples() => "";
+            }
+            """;
+        return Test(source, source).RunAsync();
+    }
+
+    [Fact]
+    public Task DocsAddingToTheBase_AreReportedWithoutFix()
+    {
+        const string source = Base + """
+            public class Repository : Handler, IRepository
+            {
+                [|/// <summary>Loads the entry.</summary>
+                /// <remarks>Never touches the network.</remarks>|]
+                public string Load() => "";
+
+                [|/// <summary>Prints the coupons based on provided print job data.</summary>|]
+                public override void Handle() { }
+            }
+
+            public class Named
+            {
+                [|/// <summary>Returns the account name.</summary>|]
+                public override string ToString() => "";
+            }
+            """;
+        return Test(source, source).RunAsync();
+    }
+
     private static CSharpCodeFixTest<RewrittenInheritedDocAnalyzer, RewrittenInheritedDocCodeFix, DefaultVerifier> Test(string source, string fixedSource) =>
         new() { TestCode = source, FixedCode = fixedSource };
 }

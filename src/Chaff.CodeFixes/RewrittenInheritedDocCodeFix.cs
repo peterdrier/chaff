@@ -22,6 +22,9 @@ public sealed class RewrittenInheritedDocCodeFix : CodeFixProvider
     {
         foreach (var diagnostic in context.Diagnostics)
         {
+            if (!diagnostic.Properties.ContainsKey(RewrittenInheritedDocAnalyzer.CoveredByBaseProperty))
+                continue;
+
             var span = diagnostic.Location.SourceSpan;
             context.RegisterCodeFix(
                 CodeAction.Create(Title, ct => ReplaceAsync(context.Document, span, ct), equivalenceKey: Title),
