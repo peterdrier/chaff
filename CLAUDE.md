@@ -35,8 +35,13 @@ New IDs take the next free number. Never reuse or renumber an ID.
 - Analyzers target `netstandard2.0` and Roslyn 4.8 (the .NET 8 SDK). Use no newer Roslyn APIs.
 - Analyzers do no file or network IO (`EnforceExtendedAnalyzerRules`). They are deterministic: no clocks, no randomness, no models.
 - Rules default to `Info` (suggestion). Users opt in to stricter levels. A rule against a habit some teams keep on purpose (SLOP0013 `#region`, SLOP0014 log-and-rethrow) ships disabled, and users opt in.
+- Use only standard Roslyn diagnostic suppressions for existing code. Do not add Chaff-specific baselines, allowlists, or suppression mechanisms.
 - Watch the cost. Chaff runs in every build: prefilter syntactically before calling `GetSymbolInfo`, and cache per-symbol work.
 - `TreatWarningsAsErrors` is on. Keep the build at zero warnings.
+
+## Delivering changes
+
+Open a pull request against `main` for every completed change. Run the relevant checks, commit the changes, push the feature branch, and include the PR link in the handoff. If an external blocker prevents opening the PR, report the blocker and the branch state.
 
 ## Build, test, release
 
@@ -45,6 +50,14 @@ dotnet test
 dotnet pack src/Chaff.CodeFixes -c Release -o artifacts
 ```
 
-- The version lives in `Directory.Build.props` (`<Version>`) and stamps the package and both assemblies.
-- `publish.yml` publishes to NuGet when main has a version with no `v<version>` tag.
-- Do not bump the version, push, or publish without the maintainer's explicit go-ahead.
+### Versioning
+
+Use Semantic Versioning for the Chaff package. Set the version in `Directory.Build.props` as part of the PR whenever it changes shipped analyzer or code-fix behavior. Choose the bump relative to the latest published version:
+
+- Patch for bug fixes, diagnostic precision fixes, and safety corrections that preserve the supported contract.
+- Minor for backward-compatible features, including new rules. Before 1.0, use a minor bump for breaking changes unless the maintainer specifies the release version.
+- Major for breaking changes starting at 1.0.
+
+Documentation, test, and workflow changes alone do not require a package version bump. Include the intended package version in the PR and verify it with `dotnet pack`. Put the version bump in the PR without waiting for a separate reminder.
+
+`publish.yml` publishes to NuGet when main has a version with no matching `v<version>` tag. Push changes through a feature branch. Direct pushes to `main`, release merges, and manual publication require the maintainer's explicit go-ahead.
