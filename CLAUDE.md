@@ -50,6 +50,14 @@ dotnet test
 dotnet pack src/Chaff.CodeFixes -c Release -o artifacts
 ```
 
-- The version lives in `Directory.Build.props` (`<Version>`) and stamps the package and both assemblies.
-- `publish.yml` publishes to NuGet when main has a version with no `v<version>` tag.
-- Do not bump the version, push directly to `main`, merge a release, or publish without the maintainer's explicit go-ahead.
+### Versioning
+
+Use Semantic Versioning for the Chaff package. Set the version in `Directory.Build.props` as part of the PR whenever it changes shipped analyzer or code-fix behavior. Choose the bump relative to the latest published version:
+
+- Patch for bug fixes, diagnostic precision fixes, and safety corrections that preserve the supported contract.
+- Minor for backward-compatible features, including new rules. Before 1.0, use a minor bump for breaking changes unless the maintainer specifies the release version.
+- Major for breaking changes starting at 1.0.
+
+Documentation, test, and workflow changes alone do not require a package version bump. Include the intended package version in the PR and verify it with `dotnet pack`. Put the version bump in the PR without waiting for a separate reminder.
+
+`publish.yml` publishes to NuGet when main has a version with no matching `v<version>` tag. Push changes through a feature branch. Direct pushes to `main`, release merges, and manual publication require the maintainer's explicit go-ahead.
