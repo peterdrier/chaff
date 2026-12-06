@@ -64,6 +64,18 @@ public sealed class BroadExceptionAssertionAnalyzer : DiagnosticAnalyzer
     private static void AnalyzeInvocation(SyntaxNodeAnalysisContext context)
     {
         var invocation = (InvocationExpressionSyntax)context.Node;
+
+        // Cheap syntactic prefilter: binding every invocation in a build costs far more than the few hits.
+        var calledName = invocation.Expression switch
+        {
+            MemberAccessExpressionSyntax member => member.Name.Identifier.ValueText,
+            SimpleNameSyntax simple => simple.Identifier.ValueText,
+            MemberBindingExpressionSyntax binding => binding.Name.Identifier.ValueText,
+            _ => null,
+        };
+        if (calledName is null || !(AssertThrowMethods.Contains(calledName) || FluentThrowMethods.Contains(calledName)))
+            return;
+
         if (context.SemanticModel.GetSymbolInfo(invocation, context.CancellationToken).Symbol is not IMethodSymbol method)
             return;
 

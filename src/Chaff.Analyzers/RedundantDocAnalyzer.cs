@@ -74,11 +74,9 @@ public sealed class RedundantDocAnalyzer : DiagnosticAnalyzer
         var symbol = context.Symbol;
         var name = symbol is IMethodSymbol { MethodKind: MethodKind.Constructor, ContainingType: { } type } ? type.Name : symbol.Name;
 
-        // SLOP0002 owns overrides and implementations of documented members; its fix replaces the whole block.
-        if (InheritedDocs.ShouldInherit(symbol, context.Compilation, context.CancellationToken, out _)
-            && DocComments.Declarations(symbol, context.CancellationToken)
-                .Any(d => DocComments.Find(d, context.CancellationToken) is { } b && !b.Text.Contains("<inheritdoc")))
-            return;
+        // Word sets are built once per symbol and element kind, not once per element (SLOP0001 was the costliest rule).
+        var cache = new Dictionary<string, KnownWords>(StringComparer.Ordinal);
+        bool? ownedBySlop0002 = null;
 
         foreach (var declaration in DocComments.Declarations(symbol, context.CancellationToken))
         {
@@ -96,7 +94,7 @@ public sealed class RedundantDocAnalyzer : DiagnosticAnalyzer
             foreach (Match element in matches)
             {
                 var tag = element.Groups[1].Value;
-                var redundant = IsRedundant(symbol, tag, element.Groups[2].Value, element.Groups[3].Value);
+                var redundant = IsRedundant(symbol, tag, element.Groups[2].Value, element.Groups[3].Value, cache);
                 evaluated.Add((element, tag, redundant));
 
                 if (tag == "param")
@@ -112,6 +110,16 @@ public sealed class RedundantDocAnalyzer : DiagnosticAnalyzer
                         redundantTypeParams++;
                 }
             }
+
+            if (!evaluated.Any(e => e.Redundant))
+                continue;
+
+            // SLOP0002 owns undocumented-in-practice overrides and implementations of documented members: its fix
+            // replaces the whole block, and two conflicting fixes on one block help nobody.
+            ownedBySlop0002 ??= !block.Text.Contains("<inheritdoc")
+                && InheritedDocs.ShouldInherit(symbol, context.Compilation, context.CancellationToken, out _);
+            if (ownedBySlop0002 == true)
+                continue;
 
             var hasSummary = evaluated.Any(e => e.Tag == "summary");
             var wholeBlock = evaluated.All(e => e.Redundant)
@@ -172,7 +180,16 @@ public sealed class RedundantDocAnalyzer : DiagnosticAnalyzer
 
     internal static bool IsJudgedTag(string tag) => tag is "summary" or "param" or "typeparam" or "returns" or "value";
 
-    internal static bool IsRedundant(ISymbol symbol, string tag, string attributes, string content)
+    internal sealed class KnownWords
+    {
+        public HashSet<string> Known { get; } = new(WordTokenizer.BaseFillerWords, StringComparer.Ordinal);
+
+        public HashSet<string> Numbers { get; } = new(StringComparer.Ordinal);
+
+        public List<string> RawIdentifiers { get; } = new();
+    }
+
+    internal static bool IsRedundant(ISymbol symbol, string tag, string attributes, string content, Dictionary<string, KnownWords>? cache = null)
     {
         var strippedExterior = Exterior.Replace(content, " ");
         var proseWithRefs = Tag.Replace(Reference.Replace(strippedExterior, " $1 "), " ");
@@ -200,9 +217,53 @@ public sealed class RedundantDocAnalyzer : DiagnosticAnalyzer
 
         var proseNoBoilerplate = BoilerplatePhrases.Replace(GhostDocPhrase.Replace(prose, " "), " ");
 
-        var known = new HashSet<string>(WordTokenizer.BaseFillerWords, StringComparer.Ordinal);
-        var knownNumbers = new HashSet<string>(StringComparer.Ordinal);
-        var rawIdentifiers = new List<string>();
+        var key = tag is "param" or "typeparam" ? tag + ":" + documentedParamName : tag;
+        KnownWords? words = null;
+        if (cache?.TryGetValue(key, out words) != true || words is null)
+        {
+            words = BuildKnownWords(symbol, tag, documentedParamName, documentedParam, parameters);
+            if (cache is not null)
+                cache[key] = words;
+        }
+
+        var known = words.Known;
+        var knownNumbers = words.Numbers;
+        var rawIdentifiers = words.RawIdentifiers;
+
+        // A concrete PascalCase/camelCase compound identifier not present in the declaration is novel info.
+        foreach (var compound in WordTokenizer.CompoundIdentifiers(proseNoBoilerplate))
+        {
+            if (!MatchesAnyIdentifier(rawIdentifiers, compound))
+                return false;
+        }
+
+        // Numeric literals in prose that do not appear in the declaration convey concrete constraints.
+        foreach (var number in WordTokenizer.Numbers(proseNoBoilerplate))
+        {
+            if (!knownNumbers.Contains(number))
+                return false;
+        }
+
+        foreach (var word in WordTokenizer.Words(proseNoBoilerplate))
+        {
+            if (!known.Contains(WordTokenizer.Stem(word)))
+                return false;
+        }
+
+        return true;
+    }
+
+    private static KnownWords BuildKnownWords(
+        ISymbol symbol,
+        string tag,
+        string? documentedParamName,
+        IParameterSymbol? documentedParam,
+        ImmutableArray<IParameterSymbol> parameters)
+    {
+        var words = new KnownWords();
+        var known = words.Known;
+        var knownNumbers = words.Numbers;
+        var rawIdentifiers = words.RawIdentifiers;
 
         AddSymbolKindFiller(known, symbol, tag);
 
@@ -239,27 +300,7 @@ public sealed class RedundantDocAnalyzer : DiagnosticAnalyzer
         if (IsBoolLike(effectiveType))
             known.UnionWith(WordTokenizer.BoolFillerWords);
 
-        // A concrete PascalCase/camelCase compound identifier not present in the declaration is novel info.
-        foreach (var compound in WordTokenizer.CompoundIdentifiers(proseNoBoilerplate))
-        {
-            if (!MatchesAnyIdentifier(rawIdentifiers, compound))
-                return false;
-        }
-
-        // Numeric literals in prose that do not appear in the declaration convey concrete constraints.
-        foreach (var number in WordTokenizer.Numbers(proseNoBoilerplate))
-        {
-            if (!knownNumbers.Contains(number))
-                return false;
-        }
-
-        foreach (var word in WordTokenizer.Words(proseNoBoilerplate))
-        {
-            if (!known.Contains(WordTokenizer.Stem(word)))
-                return false;
-        }
-
-        return true;
+        return words;
     }
 
     private static bool HasDistinctSeeReference(ISymbol symbol, string tag, IParameterSymbol? documentedParam, string content)
