@@ -34,6 +34,8 @@ public class RuleDocsTests
 
         var text = File.ReadAllText(page);
         Assert.StartsWith($"# {id}:", text);
+        var firstParagraph = File.ReadAllLines(page).Skip(1).First(line => line.Trim().Length > 0);
+        Assert.StartsWith("**Intent:** ", firstParagraph);
         Assert.Contains("Code fix", text);
 
         var readme = File.ReadAllText(Path.Combine(RepoRoot(), "README.md"));
