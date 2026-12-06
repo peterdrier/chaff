@@ -39,8 +39,9 @@ Chaff is a development dependency (`PrivateAssets="all"`): it runs at build time
 | [SLOP0011](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0011.md) | Nullability | Only `?? ""` inside interpolation | `?? ""` in an interpolation, or `??`/`?.` on a value flow analysis **proves** non-null |
 | [SLOP0012](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0012.md) | Comments | Deletes the line, tidies blank lines | `// Arrange` / `// Act` / `// Assert` labels |
 | [SLOP0013](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0013.md) | Comments | None | `#region` / `#endregion`. **Off by default**, opt in |
+| [SLOP0014](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0014.md) | Logging | None | A `catch` that only logs the exception with a fixed message and rethrows. **Off by default**, opt in |
 
-Every rule reports at `suggestion` (`Info`) severity, except SLOP0013 (regions), which is off until you enable it. Raise or silence rules, and tune limits, in `.editorconfig`:
+Every rule reports at `suggestion` (`Info`) severity, except SLOP0013 (regions) and SLOP0014 (log-and-rethrow), which are off until you enable them. Both describe habits some teams keep on purpose. Raise or silence rules, and tune limits, in `.editorconfig`:
 
 ```ini
 [*.cs]
