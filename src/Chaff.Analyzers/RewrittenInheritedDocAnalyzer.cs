@@ -18,9 +18,8 @@ public sealed class RewrittenInheritedDocAnalyzer : DiagnosticAnalyzer
         defaultSeverity: DiagnosticSeverity.Info,
         isEnabledByDefault: true,
         helpLinkUri: HelpLinks.For(DiagnosticId),
-        description: "An override or interface implementation whose doc comment only paraphrases the documented base member declared in this compilation: every word is filler, a word of the declaration, or a word of the base docs. " +
-            "A doc that adds an implementation-specific fact is not reported. " +
-            "The fix (replace with <inheritdoc />) is offered only when every element matches the base's same element, and never for a block with <remarks>, <exception> or <example>.");
+        description: "An override or interface implementation whose doc comment paraphrases one documented source member using its words in order. " +
+            "The fix replaces an identical single-line plain-text summary from the sole source base with <inheritdoc />.");
 
     public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; } = ImmutableArray.Create(Rule);
 
@@ -34,17 +33,13 @@ public sealed class RewrittenInheritedDocAnalyzer : DiagnosticAnalyzer
     private static void Analyze(SymbolAnalysisContext context)
     {
         var symbol = context.Symbol;
-        if (!InheritedDocs.ShouldInherit(symbol, context.CancellationToken, out _))
-            return;
-
         foreach (var declaration in DocComments.Declarations(symbol, context.CancellationToken))
         {
             if (DocComments.Find(declaration, context.CancellationToken) is not { } block
                 || !InheritedDocs.Reports(symbol, block.Text, context.CancellationToken, out var baseTexts))
                 continue;
 
-            // The fix replaces the block, so it is offered only when each element is matched by the base's same element.
-            var properties = InheritedDocs.IsCoveredByBase(symbol, block.Text, baseTexts)
+            var properties = InheritedDocs.IsCoveredByBase(block.Text, baseTexts)
                 ? ImmutableDictionary<string, string?>.Empty.Add(CoveredByBaseProperty, "true")
                 : ImmutableDictionary<string, string?>.Empty;
 

@@ -7,7 +7,7 @@ namespace Chaff.Tests;
 public class RestatingCommentTests
 {
     [Fact]
-    public Task RestatingCommentAndScaffoldTrivia_AreRemoved() => Test(
+    public Task RestatingCommentAndScaffoldTrivia_AreReported() => Test(
         """
         public class OrderService
         {
@@ -27,24 +27,10 @@ public class RestatingCommentTests
             private string GetOrderName(int orderId) => "";
             private void SaveOrderName(string orderName) { }
         }
-        """,
-        """
-        public class OrderService
-        {
-            public string LoadOrder(int orderId)
-            {
-                var orderName = GetOrderName(orderId);
-                SaveOrderName(orderName);
-                return orderName;
-            }
-
-            private string GetOrderName(int orderId) => "";
-            private void SaveOrderName(string orderName) { }
-        }
         """).RunAsync();
 
     [Fact]
-    public Task Regions_AreReportedButNeverRewritten()
+    public Task Regions_AreReportedWhenEnabled()
     {
         // SLOP0013 has no fix: removing a team's regions, or turning them into comments, is not better for that team.
         const string source = """
@@ -57,36 +43,22 @@ public class RestatingCommentTests
                 {|SLOP0013:#endregion|}
             }
             """;
-        return Test(source, source).RunAsync();
+        return Test(source).RunAsync();
     }
 
     [Fact]
-    public Task AaaRemoval_LeavesNoBlankLineAfterBrace() => Test(
+    public Task CallerLineNumberDoesNotSuppressTheDiagnostic() => Test(
         """
-        public class AccountTests
+        using System.Runtime.CompilerServices;
+
+        public class Example
         {
-            public void Works()
+            static int Line([CallerLineNumber] int n = 0) => n;
+
+            static int Run()
             {
                 {|SLOP0012:// Arrange|}
-
-                var a = 1;
-
-                {|SLOP0012:// Act|}
-                var b = a + 1;
-
-                {|SLOP0012:// Assert|}
-
-            }
-        }
-        """,
-        """
-        public class AccountTests
-        {
-            public void Works()
-            {
-                var a = 1;
-
-                var b = a + 1;
+                return Line();
             }
         }
         """).RunAsync();
@@ -129,7 +101,7 @@ public class RestatingCommentTests
                 private void Store(string value) { }
             }
             """;
-        return Test(source, source).RunAsync();
+        return Test(source).RunAsync();
     }
 
     [Fact]
@@ -163,7 +135,7 @@ public class RestatingCommentTests
                 private void SaveOrderName(string orderName) { }
             }
             """;
-        return Test(source, source).RunAsync();
+        return Test(source).RunAsync();
     }
 
     [Fact]
@@ -174,6 +146,6 @@ public class RestatingCommentTests
         Assert.False(region.IsEnabledByDefault);
     }
 
-    private static CSharpCodeFixTest<RestatingCommentAnalyzer, RestatingCommentCodeFix, DefaultVerifier> Test(string source, string fixedSource) =>
-        new() { TestCode = source, FixedCode = fixedSource };
+    private static CSharpCodeFixTest<RestatingCommentAnalyzer, EmptyCodeFixProvider, DefaultVerifier> Test(string source) =>
+        new() { TestCode = source };
 }

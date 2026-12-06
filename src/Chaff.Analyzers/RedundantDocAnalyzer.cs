@@ -4,6 +4,7 @@ using System.Collections.Immutable;
 using System.Linq;
 using System.Text.RegularExpressions;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Text;
 
@@ -13,13 +14,6 @@ namespace Chaff;
 public sealed class RedundantDocAnalyzer : DiagnosticAnalyzer
 {
     public const string DiagnosticId = "SLOP0001";
-    /// <summary>Report, but offer no fix: removing this element alone would leave the block worse (CS1573, or no summary).</summary>
-    internal const string NoFixProperty = "NoFix";
-    internal const string SiblingGroupSpansProperty = "SiblingGroupSpans";
-
-    /// <summary>Every element of the block is redundant and nothing else is in it: the fix removes the whole block.</summary>
-    internal const string WholeBlockSpanProperty = "WholeBlockSpan";
-
     private static readonly DiagnosticDescriptor Rule = new(
         DiagnosticId,
         title: "XML doc element only restates the declaration",
@@ -28,13 +22,10 @@ public sealed class RedundantDocAnalyzer : DiagnosticAnalyzer
         defaultSeverity: DiagnosticSeverity.Info,
         isEnabledByDefault: true,
         helpLinkUri: HelpLinks.For(DiagnosticId),
-        description: "A <summary>, <param>, <typeparam>, <returns> or <value> whose every word is already in the name or type it documents, or is a filler word or GhostDoc template residue. " +
-            "The fix removes the whole block when every element is redundant; otherwise it removes redundant <param>/<returns>/<value> elements but always keeps the <summary>, so no block is left without one.");
+        description: "A <summary>, <param>, <typeparam>, <returns> or <value> whose every word is already in the name or type it documents, or is a filler word or GhostDoc template residue.");
 
     private const RegexOptions Options = RegexOptions.Compiled | RegexOptions.CultureInvariant;
 
-    private static readonly Regex Element = new(@"<(summary|param|typeparam|returns|value)\b([^>]*)>(.*?)</\1>", Options | RegexOptions.Singleline);
-    private static readonly Regex NameAttribute = new(@"name\s*=\s*""([^""]*)""", Options);
     private static readonly Regex Exterior = new(@"^\s*///", Options | RegexOptions.Multiline);
     private static readonly Regex SeeCref = new(@"<see(?:also)?\s+cref\s*=\s*""([^""]*)""\s*(?:/>|>.*?</see(?:also)?>)", Options | RegexOptions.Singleline);
     private static readonly Regex Reference = new(@"<\w+\s+\w+\s*=\s*""([^""]*)""\s*/>", Options);
@@ -56,8 +47,6 @@ public sealed class RedundantDocAnalyzer : DiagnosticAnalyzer
     // GhostDoc's template residue: the identifier split into lower-case words and wrapped in brackets,
     // "whether [is carnet sale computed]". Two or more words, so "[optional]" or "[deprecated]" still count as prose.
     private static readonly Regex GhostDocPhrase = new(@"\[[a-z]+(?:\s+[a-z]+)+\]", Options);
-
-    private static readonly Regex DocExterior = new(@"/{3,}", Options);
 
     public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; } = ImmutableArray.Create(Rule);
 
@@ -83,94 +72,35 @@ public sealed class RedundantDocAnalyzer : DiagnosticAnalyzer
             if (DocComments.Find(declaration, context.CancellationToken) is not { } block)
                 continue;
 
-            var matches = Element.Matches(block.Text);
-            if (matches.Count == 0)
+            var redundantElements = DocComments.Parse(block.Text)
+                .SelectMany(doc => doc.Content.OfType<XmlElementSyntax>())
+                .Where(element => !element.ContainsDiagnostics && element.StartTag.Name.Prefix is null)
+                .Where(element =>
+                {
+                    var tag = element.StartTag.Name.LocalName.ValueText;
+                    if (!IsJudgedTag(tag))
+                        return false;
+
+                    var documentedName = element.StartTag.Attributes.OfType<XmlNameAttributeSyntax>()
+                        .FirstOrDefault()?.Identifier.Identifier.ValueText;
+                    var bodyStart = element.StartTag.Span.End;
+                    var body = block.Text.Substring(bodyStart, element.EndTag.SpanStart - bodyStart);
+                    return IsRedundant(symbol, tag, documentedName, body, cache);
+                }).ToList();
+            if (redundantElements.Count == 0)
                 continue;
 
-            var evaluated = new List<(Match Match, string Tag, bool Redundant)>(matches.Count);
-            int totalParams = 0, redundantParams = 0;
-            int totalTypeParams = 0, redundantTypeParams = 0;
-
-            foreach (Match element in matches)
-            {
-                var tag = element.Groups[1].Value;
-                var redundant = IsRedundant(symbol, tag, element.Groups[2].Value, element.Groups[3].Value, cache);
-                evaluated.Add((element, tag, redundant));
-
-                if (tag == "param")
-                {
-                    totalParams++;
-                    if (redundant)
-                        redundantParams++;
-                }
-                else if (tag == "typeparam")
-                {
-                    totalTypeParams++;
-                    if (redundant)
-                        redundantTypeParams++;
-                }
-            }
-
-            if (!evaluated.Any(e => e.Redundant))
-                continue;
-
-            // A block that only paraphrases its documented base is SLOP0002's: its fix replaces the whole block,
-            // and two conflicting fixes on one block help nobody.
+            // A block that only paraphrases its documented base already has a more specific diagnostic.
             if (InheritedDocs.Reports(symbol, block.Text, context.CancellationToken, out _))
                 continue;
 
-            var hasSummary = evaluated.Any(e => e.Tag == "summary");
-            var wholeBlock = evaluated.All(e => e.Redundant)
-                && DocExterior.Replace(Element.Replace(block.Text, " "), " ").Trim().Length == 0
-                ? $"{block.Start}:{block.Text.Length}"
-                : null;
-
-            string? allParamSpans = redundantParams > 1 && redundantParams == totalParams
-                ? string.Join(";", evaluated.Where(e => e.Tag == "param" && e.Redundant)
-                    .Select(e => $"{block.Start + e.Match.Index}:{e.Match.Length}"))
-                : null;
-
-            string? allTypeParamSpans = redundantTypeParams > 1 && redundantTypeParams == totalTypeParams
-                ? string.Join(";", evaluated.Where(e => e.Tag == "typeparam" && e.Redundant)
-                    .Select(e => $"{block.Start + e.Match.Index}:{e.Match.Length}"))
-                : null;
-
-            foreach (var (element, tag, redundant) in evaluated)
+            foreach (var element in redundantElements)
             {
-                if (!redundant)
-                    continue;
-
-                var properties = ImmutableDictionary<string, string?>.Empty;
-                if (wholeBlock is not null)
-                {
-                    properties = properties.Add(WholeBlockSpanProperty, wholeBlock);
-                }
-                else if (tag == "summary" || !hasSummary)
-                {
-                    // Other elements stay, so the summary stays too: a block of <param>/<returns> with no <summary> is worse.
-                    properties = properties.Add(NoFixProperty, "true");
-                }
-                else if (tag == "param")
-                {
-                    if (redundantParams < totalParams)
-                        properties = properties.Add(NoFixProperty, "true");
-                    else if (allParamSpans is not null)
-                        properties = properties.Add(SiblingGroupSpansProperty, allParamSpans);
-                }
-                else if (tag == "typeparam")
-                {
-                    if (redundantTypeParams < totalTypeParams)
-                        properties = properties.Add(NoFixProperty, "true");
-                    else if (allTypeParamSpans is not null)
-                        properties = properties.Add(SiblingGroupSpansProperty, allTypeParamSpans);
-                }
-
-                var span = new TextSpan(block.Start + element.Index, element.Length);
+                var span = new TextSpan(block.Start + element.SpanStart, element.Span.Length);
                 context.ReportDiagnostic(Diagnostic.Create(
                     Rule,
                     Location.Create(declaration.SyntaxTree, span),
-                    properties,
-                    tag,
+                    element.StartTag.Name.LocalName.ValueText,
                     name));
             }
         }
@@ -195,7 +125,7 @@ public sealed class RedundantDocAnalyzer : DiagnosticAnalyzer
         public List<string> RawIdentifiers { get; } = new();
     }
 
-    internal static bool IsRedundant(ISymbol symbol, string tag, string attributes, string content, Dictionary<string, KnownWords>? cache = null)
+    private static bool IsRedundant(ISymbol symbol, string tag, string? documentedParamName, string content, Dictionary<string, KnownWords> cache)
     {
         var strippedExterior = Exterior.Replace(content, " ");
         var proseWithRefs = Tag.Replace(Reference.Replace(strippedExterior, " $1 "), " ");
@@ -204,9 +134,6 @@ public sealed class RedundantDocAnalyzer : DiagnosticAnalyzer
             return true;
 
         var parameters = GetParameters(symbol);
-        var documentedParamName = tag is "param" or "typeparam"
-            ? NameAttribute.Match(attributes).Groups[1].Value
-            : null;
         var documentedParam = tag == "param"
             ? parameters.FirstOrDefault(p => p.Name == documentedParamName)
             : null;
@@ -224,12 +151,10 @@ public sealed class RedundantDocAnalyzer : DiagnosticAnalyzer
         var proseNoBoilerplate = BoilerplatePhrases.Replace(GhostDocPhrase.Replace(prose, " "), " ");
 
         var key = tag is "param" or "typeparam" ? tag + ":" + documentedParamName : tag;
-        KnownWords? words = null;
-        if (cache?.TryGetValue(key, out words) != true || words is null)
+        if (!cache.TryGetValue(key, out var words))
         {
             words = BuildKnownWords(symbol, tag, documentedParamName, documentedParam, parameters);
-            if (cache is not null)
-                cache[key] = words;
+            cache[key] = words;
         }
 
         var known = words.Known;

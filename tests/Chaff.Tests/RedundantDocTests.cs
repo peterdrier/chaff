@@ -21,23 +21,14 @@ public class RedundantDocTests
         }
         """;
 
-    private const string Fixed = """
-        public class UserService
-        {
-            public string GetUserById(int id) => "";
-
-            public UserService() { }
-        }
-        """;
+    [Fact]
+    public Task SummaryRestatingName_IsReported() => Test(Flagged).RunAsync();
 
     [Fact]
-    public Task SummaryRestatingName_IsRemoved() => Test(Flagged, Fixed).RunAsync();
-
-    [Fact]
-    public Task SummaryRestatingName_IsRemovedWithoutDocMode()
+    public Task SummaryRestatingName_IsReportedWithoutDocMode()
     {
         // A build without <GenerateDocumentationFile> parses `///` as plain comments.
-        var test = Test(Flagged, Fixed);
+        var test = Test(Flagged);
         test.SolutionTransforms.Add((solution, projectId) =>
         {
             var options = (CSharpParseOptions)solution.GetProject(projectId)!.ParseOptions!;
@@ -47,7 +38,7 @@ public class RedundantDocTests
     }
 
     [Fact]
-    public Task EveryElementRestatingDeclaration_IsRemoved() => Test(
+    public Task EveryElementRestatingDeclaration_IsReported() => Test(
         """
         using System.Threading.Tasks;
 
@@ -61,16 +52,6 @@ public class RedundantDocTests
             /// /// [|<returns>A <see cref="Task"/> representing the asynchronous operation.</returns>|]
             protected Task<bool> HandleRecordAsync(FulfilmentDbo record) => Task.FromResult(true);
         }
-        """,
-        """
-        using System.Threading.Tasks;
-
-        public class FulfilmentDbo { }
-
-        public class FulfilmentHandler
-        {
-            protected Task<bool> HandleRecordAsync(FulfilmentDbo record) => Task.FromResult(true);
-        }
         """).RunAsync();
 
     [Fact]
@@ -80,14 +61,6 @@ public class RedundantDocTests
         {
             /// <summary>Gets the user, or an empty string when the account is suspended.</summary>
             /// [|<param name="id">The id.</param>|]
-            /// <returns>The display name, never null.</returns>
-            public string GetUser(int id) => "";
-        }
-        """,
-        """
-        public class UserService
-        {
-            /// <summary>Gets the user, or an empty string when the account is suspended.</summary>
             /// <returns>The display name, never null.</returns>
             public string GetUser(int id) => "";
         }
@@ -116,7 +89,7 @@ public class RedundantDocTests
                 public string ClientId { get; } = "";
             }
             """;
-        return Test(source, source).RunAsync();
+        return Test(source).RunAsync();
     }
 
     [Fact]
@@ -132,7 +105,7 @@ public class RedundantDocTests
             /// <summary>Start and end are event-local hours on <paramref name="localDate"/>.</summary>
             public record ShiftRow(Guid userId, Guid teamId, LocalDate localDate, int startHourLocal, int endHourLocal);
             """;
-        return Test(source, source).RunAsync();
+        return Test(source).RunAsync();
     }
 
     [Fact]
@@ -151,11 +124,11 @@ public class RedundantDocTests
                 public static bool HasUserRoles(string user) => false;
             }
             """;
-        return Test(source, source).RunAsync();
+        return Test(source).RunAsync();
     }
 
     [Fact]
-    public Task BoilerplateGetsOrSets_IsStillRemoved() => Test(
+    public Task BoilerplateGetsOrSets_IsReported() => Test(
         """
         public class Account
         {
@@ -163,14 +136,6 @@ public class RedundantDocTests
             public string Name { get; set; } = "";
 
             /// [|<summary>Gets or sets a value indicating whether the account is active.</summary>|]
-            public bool IsActive { get; set; }
-        }
-        """,
-        """
-        public class Account
-        {
-            public string Name { get; set; } = "";
-
             public bool IsActive { get; set; }
         }
         """).RunAsync();
@@ -185,7 +150,7 @@ public class RedundantDocTests
                 string AreaLabelResourceKey { get; }
             }
             """;
-        return Test(source, source).RunAsync();
+        return Test(source).RunAsync();
     }
 
     [Fact]
@@ -199,7 +164,7 @@ public class RedundantDocTests
                 public void GetApiVersion() { }
             }
             """;
-        return Test(source, source).RunAsync();
+        return Test(source).RunAsync();
     }
 
     [Fact]
@@ -210,16 +175,10 @@ public class RedundantDocTests
             /// [|<summary>The section’s name.</summary>|]
             public string Name { get; set; } = "";
         }
-        """,
-        """
-        public class Section
-        {
-            public string Name { get; set; } = "";
-        }
         """).RunAsync();
 
     [Fact]
-    public Task PartialParamSet_IsFlaggedButNotRemovedToAvoidCS1573()
+    public Task RedundantParamAmongInformativeParams_IsReported()
     {
         const string source = """
             public class UserService
@@ -230,11 +189,11 @@ public class RedundantDocTests
                 public string GetUser(int id, bool includeSuspended) => "";
             }
             """;
-        return Test(source, source).RunAsync();
+        return Test(source).RunAsync();
     }
 
     [Fact]
-    public Task AllRedundantParams_AreRemovedTogether() => Test(
+    public Task AllRedundantParams_AreReported() => Test(
         """
         public class UserService
         {
@@ -243,19 +202,34 @@ public class RedundantDocTests
             /// [|<param name="includeSuspended">The includeSuspended.</param>|]
             public string GetUser(int id, bool includeSuspended) => "";
         }
-        """,
+        """).RunAsync();
+
+    [Fact]
+    public Task SelfClosingParam_DoesNotSwallowTheFollowingParam() => Test(
         """
-        public class UserService
+        public class Copier
         {
-            /// <summary>Loads the user record with optional suspended accounts.</summary>
-            public string GetUser(int id, bool includeSuspended) => "";
+            /// <summary>Copies buffers to durable storage.</summary>
+            /// <param name="destination" />
+            /// [|<param name="source">The source.</param>|]
+            public void Copy(string source, string destination) { }
         }
         """).RunAsync();
 
     [Fact]
-    public Task RedundantSummaryWithInformativeElements_IsReportedButKept()
+    public Task NestedAndCommentedOutElements_AreIgnored() => Test(
+        """
+        public class Copier
+        {
+            /// <example><summary>Copy.</summary></example>
+            /// <!-- <summary>Copy.</summary> -->
+            public void Copy() { }
+        }
+        """).RunAsync();
+
+    [Fact]
+    public Task RedundantSummaryWithInformativeElements_IsReported()
     {
-        // Removing only the summary would leave a headless block of <returns>/<exception>.
         const string source = """
             using System;
 
@@ -270,11 +244,11 @@ public class RedundantDocTests
                 public void SaveUser() { }
             }
             """;
-        return Test(source, source).RunAsync();
+        return Test(source).RunAsync();
     }
 
     [Fact]
-    public Task RedundantParamNextToKeptSummary_IsRemovedAndSummaryStays() => WithFixedMarkup(Test(
+    public Task RedundantParamAndSummaryWithException_AreReported() => Test(
         """
         using System;
 
@@ -285,20 +259,10 @@ public class RedundantDocTests
             /// <exception cref="InvalidOperationException">When the store is read-only.</exception>
             public void SaveUser(string user) { }
         }
-        """,
-        """
-        using System;
-
-        public class UserService
-        {
-            /// [|<summary>Saves the user.</summary>|]
-            /// <exception cref="InvalidOperationException">When the store is read-only.</exception>
-            public void SaveUser(string user) { }
-        }
-        """)).RunAsync();
+        """).RunAsync();
 
     [Fact]
-    public Task HeadlessBlock_IsNeverPartiallyFixed()
+    public Task RedundancyInBlockWithoutSummary_IsReported()
     {
         const string source = """
             public class UserService
@@ -308,34 +272,11 @@ public class RedundantDocTests
                 public string GetUser() => "";
             }
             """;
-        return Test(source, source).RunAsync();
+        return Test(source).RunAsync();
     }
 
     [Fact]
-    public Task WholeBlockRemoval_LeavesNoBlankLineDebris() => Test(
-        """
-        public class Account
-        {
-            /// [|<summary>The name.</summary>|]
-
-            public string Name = "";
-
-            /// [|<summary>The id.</summary>|]
-
-            public int Id;
-        }
-        """,
-        """
-        public class Account
-        {
-            public string Name = "";
-
-            public int Id;
-        }
-        """).RunAsync();
-
-    [Fact]
-    public Task GhostDocResidueAndBoilerplate_AreRemoved() => Test(
+    public Task GhostDocResidueAndBoilerplate_AreReported() => Test(
         """
         public class Filter
         {
@@ -354,19 +295,6 @@ public class RedundantDocTests
             /// [|<param name="isSuccesful">if set to <c>true</c> [is successful].</param>|]
             public void Load(bool isSuccesful) { }
         }
-        """,
-        """
-        public class Filter
-        {
-            public bool RestrictTicketTypesInclude { get; set; }
-
-            public bool IsReferenceToDboEntity(object entity) => false;
-
-            public void OnActionExecuting() { }
-
-            /// <summary>Loads the filter from the archive.</summary>
-            public void Load(bool isSuccesful) { }
-        }
         """).RunAsync();
 
     [Fact]
@@ -379,7 +307,7 @@ public class RedundantDocTests
                 public int Value { get; set; }
             }
             """;
-        return Test(source, source).RunAsync();
+        return Test(source).RunAsync();
     }
 
     [Fact]
@@ -408,36 +336,9 @@ public class RedundantDocTests
                 public void Save() { }
             }
             """;
-        return Test(source, """
-            public interface IRepository
-            {
-                /// <summary>Loads the entry, reading through the cache.</summary>
-                string Load();
-            }
-
-            public interface IUndocumented
-            {
-                void Save();
-            }
-
-            public class Repository : IRepository, IUndocumented
-            {
-                /// <summary>Loads the entry.</summary>
-                public string Load() => "";
-
-                public void Save() { }
-            }
-            """).RunAsync();
+        return Test(source).RunAsync();
     }
 
-    private static CSharpCodeFixTest<RedundantDocAnalyzer, RedundantDocCodeFix, DefaultVerifier> WithFixedMarkup(
-        CSharpCodeFixTest<RedundantDocAnalyzer, RedundantDocCodeFix, DefaultVerifier> test)
-    {
-        // The fixed code still carries the (unfixable) summary diagnostic.
-        test.FixedState.MarkupHandling = MarkupMode.Allow;
-        return test;
-    }
-
-    private static CSharpCodeFixTest<RedundantDocAnalyzer, RedundantDocCodeFix, DefaultVerifier> Test(string source, string fixedSource) =>
-        new() { TestCode = source, FixedCode = fixedSource };
+    private static CSharpCodeFixTest<RedundantDocAnalyzer, EmptyCodeFixProvider, DefaultVerifier> Test(string source) =>
+        new() { TestCode = source, FixedCode = source };
 }

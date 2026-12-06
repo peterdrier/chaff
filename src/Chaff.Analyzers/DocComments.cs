@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -25,6 +26,11 @@ internal readonly struct DocBlock
 
 internal static class DocComments
 {
+    // Reparse with documentation enabled when the source tree left /// lines as ordinary comments.
+    public static IEnumerable<DocumentationCommentTriviaSyntax> Parse(string text) =>
+        SyntaxFactory.ParseLeadingTrivia(text + "\n")
+            .Select(trivia => trivia.GetStructure()).OfType<DocumentationCommentTriviaSyntax>();
+
     /// <summary>The declarations of <paramref name="symbol"/> that can carry a doc comment of their own.</summary>
     public static IEnumerable<MemberDeclarationSyntax> Declarations(ISymbol symbol, CancellationToken cancellationToken)
     {

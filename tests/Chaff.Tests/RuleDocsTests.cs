@@ -1,3 +1,4 @@
+using Microsoft.CodeAnalysis.CodeFixes;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Xunit;
 
@@ -37,6 +38,15 @@ public class RuleDocsTests
 
         var readme = File.ReadAllText(Path.Combine(RepoRoot(), "README.md"));
         Assert.Contains($"[{id}]", readme);
+    }
+
+    [Fact]
+    public void OnlyTheInheritedDocumentationRuleOffersAnAutofix()
+    {
+        var fixableIds = typeof(RewrittenInheritedDocCodeFix).Assembly.GetTypes()
+            .Where(type => !type.IsAbstract && typeof(CodeFixProvider).IsAssignableFrom(type))
+            .SelectMany(type => ((CodeFixProvider)Activator.CreateInstance(type)!).FixableDiagnosticIds);
+        Assert.Equal(new[] { RewrittenInheritedDocAnalyzer.DiagnosticId }, fixableIds);
     }
 
     private static string RepoRoot()

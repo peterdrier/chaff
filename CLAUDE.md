@@ -7,16 +7,16 @@ Roslyn analyzers and code fixes for slop: code and comments that add bulk withou
 **If an autofix could possibly introduce a bug, it fails automatically. If a fix can't be made perfect, ship the diagnostic with no autofix.**
 
 - Judge each fixer by its **worst case**, not its average precision. "Right 99% of the time" is a failing fixer.
-- Doc-only and comment-only fixes cannot cause runtime bugs, but they still must not **break a build** (CS1573, CS1028, CS7036, ...) or **lose information** (a `<remarks>` the base doc lacks, a summary that leaves a block headless).
-- When a diagnostic shape is only *sometimes* safe to fix, put a property on the diagnostic (see `RedundantDocAnalyzer.NoFixProperty`, `RewrittenInheritedDocAnalyzer.CoveredByBaseProperty`, `DeadOptionalParameterAnalyzer.CanRemoveDefaultProperty`, `RedundantNullCoalescingAnalyzer.FixInterpolationEmpty`), and have the fixer register only when the property is present.
+- Doc and comment edits can affect caller information such as `CallerLineNumber`. Preserve behavior, build warnings, and documentation meaning.
+- When a diagnostic shape is only sometimes safe to fix, gate registration on a diagnostic property such as `RewrittenInheritedDocAnalyzer.CoveredByBaseProperty`.
 - Every fixer's limits are written down in its rule page under **What the code fix does**, including what it never does.
 - If you cannot argue in one paragraph why a fix is always behaviour-preserving, remove the fix.
 
 Past failures that shaped this rule (CBE audit, 547k lines):
 
-- SLOP0011 removed configuration fallbacks and EF navigation guards, and broke the build five times. Its fix is now `?? ""`-in-interpolation only.
+- SLOP0011 removed configuration fallbacks and EF navigation guards, and broke the build five times. The remaining interpolation fix was removed after it changed captured argument expressions.
 - SLOP0003 changed when exceptions surface. Its fix was removed.
-- SLOP0009 broke a friend assembly. It now treats `InternalsVisibleTo` as making `internal` effectively public.
+- SLOP0009 broke a friend assembly. The rule treats `InternalsVisibleTo` as making `internal` effectively public. Its fix was removed after a single edit could leave a required parameter after an optional parameter.
 
 ## Adding or changing a rule
 

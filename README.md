@@ -26,18 +26,18 @@ Chaff is a development dependency (`PrivateAssets="all"`): it runs at build time
 
 | ID | Category | Code fix | What it flags |
 |---|---|---|---|
-| [SLOP0001](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0001.md) | Comments | Removes the redundant docs; never leaves a block without `<summary>` | A `<summary>`/`<param>`/`<typeparam>`/`<returns>`/`<value>` that only restates the declaration, including GhostDoc output |
-| [SLOP0002](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0002.md) | Comments | `<inheritdoc />`, only when the base already says everything | An override or implementation whose doc only paraphrases its documented base |
+| [SLOP0001](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0001.md) | Comments | None | A `<summary>`/`<param>`/`<typeparam>`/`<returns>`/`<value>` that only restates the declaration, including GhostDoc output |
+| [SLOP0002](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0002.md) | Comments | Replaces eligible identical one-line docs with `<inheritdoc />` | An override or implementation whose docs repeat its documented base |
 | [SLOP0003](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0003.md) | Async | **None** (it would change when exceptions surface) | A trivial `async`/`await` pass-through |
 | [SLOP0004](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0004.md) | Testing | None | A parameterized test that `switch`es or branches on its own parameter (once per test) |
 | [SLOP0005](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0005.md) | Testing | None | A throw assertion that only checks a broad exception type |
-| [SLOP0006](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0006.md) | Comments | Deletes the line, tidies blank lines | A `//` comment that restates the next statement, or an ASCII divider |
+| [SLOP0006](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0006.md) | Comments | None | A `//` comment that restates the next statement, or an ASCII divider |
 | [SLOP0007](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0007.md) | Naming | None | Sentence-length method or test names, or `And` joining two actions. Supports a baseline file |
 | [SLOP0008](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0008.md) | Structure | None | A hand-written `partial` type split across files |
-| [SLOP0009](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0009.md) | Design | Removes a default value no caller relies on | A dead speculative optional parameter on a private or internal method |
+| [SLOP0009](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0009.md) | Design | None | A dead speculative optional parameter on a private or internal method |
 | [SLOP0010](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0010.md) | Messages | None | A failure message that joins causes with `or` ("invalid or expired") |
-| [SLOP0011](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0011.md) | Nullability | Only `?? ""` inside interpolation | `?? ""` in an interpolation, or `??`/`?.` on a value flow analysis **proves** non-null |
-| [SLOP0012](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0012.md) | Comments | Deletes the line, tidies blank lines | `// Arrange` / `// Act` / `// Assert` labels |
+| [SLOP0011](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0011.md) | Nullability | None | `?? ""` or `?? string.Empty` in an interpolation, or `??`/`?.` on a value flow analysis **proves** non-null |
+| [SLOP0012](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0012.md) | Comments | None | `// Arrange` / `// Act` / `// Assert` labels |
 | [SLOP0013](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0013.md) | Comments | None | `#region` / `#endregion`. **Off by default**, opt in |
 | [SLOP0014](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0014.md) | Logging | None | A `catch` that only logs the exception with a fixed message and rethrows. **Off by default**, opt in |
 
@@ -58,25 +58,16 @@ chaff_max_test_words = 10
 
 > **If an autofix could possibly introduce a bug, it does not ship. If a fix can't be made perfect, the rule ships as a diagnostic with no fix.**
 
-Each fix is judged by its worst case, not by how often it is right. That is why some rules have no fix, or fix only their safest shape:
+SLOP0002 offers a fix for eligible identical single-line XML documentation on a member with one documented base. The other rules are diagnostic-only. For example, deleting comment lines can change `CallerLineNumber`, simplifying an interpolation can change `CallerArgumentExpression`, and removing optional defaults can break other build configurations.
 
-- **SLOP0003** has no fix, because removing `async`/`await` changes when exceptions surface.
-- **SLOP0013** (`#region`) has no fix, and is off by default. How to restructure a region is the team's call.
-- **SLOP0011** fixes only `?? ""` inside a string interpolation. Removing any other null guard rests on analysis that can be wrong.
-- **SLOP0009** removes a default value only when every call site visible to the compiler passes the argument. It withholds the fix when a friend assembly (`InternalsVisibleTo`), a `dynamic` call or an inactive `#if` branch could be hiding a call.
-
-Documentation and comment fixes cannot cause runtime bugs, but they still must not break a build or lose information:
-
-- **SLOP0001** never leaves a doc block without a `<summary>`.
-- **SLOP0002** reports only docs that paraphrase their base, and never replaces a block with an `<inheritdoc />` that inherits less.
-- The comment fixes never leave stray blank lines.
+The [dogfooding project](tests/Chaff.Dogfood/) builds labeled examples of all fourteen rules. Automated analyzer and code-fix assertions live in `tests/Chaff.Tests`.
 
 ## Running fixes in bulk
 
 Fix one rule at a time, then build and run your tests:
 
 ```bash
-dotnet format analyzers --diagnostics SLOP0001 --severity info
+dotnet format analyzers --diagnostics SLOP0002 --severity info
 dotnet build
 ```
 
@@ -88,7 +79,6 @@ SLOP0007 accepts a baseline of names you have already accepted as debt: an Addit
 
 ### Mandatory-doc repositories
 
-SLOP0001's fix removes doc comments that only restate the name. If your build requires every member to be documented (CS1591 under `GenerateDocumentationFile`, or StyleCop SA1600/SA1602/SA1604/SA1611/SA1615), those rules will fire on the result. Chaff does not offer a "keep the noise because policy demands it" mode. A comment that restates the name is not documentation, and a rule that demands one rewards writing it. Relax those rules (set them to `none` or `suggestion`) before adopting SLOP0001.
 
 ## Build
 

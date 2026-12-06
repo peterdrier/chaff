@@ -9,39 +9,63 @@ public class BroadExceptionAssertionTests
     private const string Stubs = """
         using System;
         using System.Threading.Tasks;
+        using Xunit;
+        using FluentAssertions;
 
-        public static class Assert
+        namespace Xunit
         {
-            public static T Throws<T>(Action action) where T : Exception => default!;
-            public static T Throws<T>(string paramName, Action action) where T : ArgumentException => default!;
-            public static Task<T> ThrowsAsync<T>(Func<Task> action) where T : Exception => Task.FromResult<T>(default!);
+            public static class Assert
+            {
+                public static T Throws<T>(Action action) where T : Exception => default!;
+                public static T Throws<T>(string paramName, Action action) where T : ArgumentException => default!;
+                public static Task<T> ThrowsAsync<T>(Func<Task> action) where T : Exception => Task.FromResult<T>(default!);
+            }
         }
 
-        public class ExceptionAssertions<T>
+        namespace FluentAssertions
         {
-            public T Which => default!;
-            public ExceptionAssertions<T> WithMessage(string pattern) => this;
-            public ExceptionAssertions<T> Where(Func<T, bool> predicate) => this;
-            public ExceptionAssertions<T> WithParameterName(string name) => this;
-            public ExceptionAssertions<T> WithInnerException<TInner>() => this;
-        }
+            public class ExceptionAssertions<T>
+            {
+                public T Which => default!;
+                public ExceptionAssertions<T> WithMessage(string pattern) => this;
+                public ExceptionAssertions<T> Where(Func<T, bool> predicate) => this;
+                public ExceptionAssertions<T> WithParameterName(string name) => this;
+                public ExceptionAssertions<T> WithInnerException<TInner>() => this;
+            }
 
-        public class ActionAssertions
-        {
-            public ExceptionAssertions<T> Throw<T>() where T : Exception => new();
-            public Task<ExceptionAssertions<T>> ThrowAsync<T>() where T : Exception => Task.FromResult(new ExceptionAssertions<T>());
-        }
+            public class ActionAssertions
+            {
+                public ExceptionAssertions<T> Throw<T>() where T : Exception => new();
+                public Task<ExceptionAssertions<T>> ThrowAsync<T>() where T : Exception => Task.FromResult(new ExceptionAssertions<T>());
+            }
 
-        public static class FluentExt
-        {
-            public static ActionAssertions Should(this Action action) => new();
-            public static ActionAssertions Should(this Func<Task> action) => new();
-            public static Task<ExceptionAssertions<T>> WithMessage<T>(this Task<ExceptionAssertions<T>> task, string pattern) => task;
+            public static class FluentExt
+            {
+                public static ActionAssertions Should(this Action action) => new();
+                public static ActionAssertions Should(this Func<Task> action) => new();
+                public static Task<ExceptionAssertions<T>> WithMessage<T>(this Task<ExceptionAssertions<T>> task, string pattern) => task;
+            }
         }
 
         public class DomainValidationException : Exception { }
 
         """;
+
+    [Fact]
+    public Task ApplicationAssertWithSameName_IsIgnored() => Test(
+        """
+        using System;
+
+        static class Assert
+        {
+            public static void Throws<T>() { }
+        }
+
+        class Application
+        {
+            void Run() => Assert.Throws<Exception>();
+        }
+        """).RunAsync();
 
     [Fact]
     public Task DiscardedBroadThrows_AreFlagged() => Test(
