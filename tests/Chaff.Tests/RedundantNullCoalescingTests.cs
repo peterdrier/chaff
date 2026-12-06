@@ -16,7 +16,8 @@ public class RedundantNullCoalescingTests
             {
                 var a = $"Hello {[|name ?? ""|]}";
                 var b = $"Title: {[|title ?? string.Empty|]}";
-                return a + b;
+                var c = $"Paren: {([|name ?? ""|])}";
+                return a + b + c;
             }
         }
         """,
@@ -28,60 +29,254 @@ public class RedundantNullCoalescingTests
             {
                 var a = $"Hello {name}";
                 var b = $"Title: {title}";
-                return a + b;
+                var c = $"Paren: {(name)}";
+                return a + b + c;
             }
         }
         """).RunAsync();
 
     [Fact]
-    public Task NonNullCoalesceAndConditionalAccess_AreSimplified() => Test(
-        """
-        #nullable enable
-        public class Box
-        {
-            public string Text { get; } = "";
-            public Box Inner { get; } = null!;
-            public int[] Items { get; } = new int[0];
-        }
-
-        public class Service
-        {
-            private string Work(string name1, string name2, Box box1, Box box2, Box box3)
+    public Task InterpolationOfNonStringLeftSide_IsKept()
+    {
+        // `money ?? ""` goes through the implicit conversion; `{money}` would call ToString() instead.
+        const string source = """
+            #nullable enable
+            public class Money
             {
-                var a = [|name1 ?? "fallback"|];
-                var b = box1[|?|].Text;
-                var c = box2[|?|].Inner[|?|].Text;
-                var d = box3.Items[|?|][0];
-                var len = [|name2?.Length ?? 0|];
-                return a + b + c + d + len;
+                public static implicit operator string(Money m) => "converted";
+                public override string ToString() => "formatted";
             }
-        }
-        """,
-        """
-        #nullable enable
-        public class Box
-        {
-            public string Text { get; } = "";
-            public Box Inner { get; } = null!;
-            public int[] Items { get; } = new int[0];
-        }
 
-        public class Service
-        {
-            private string Work(string name1, string name2, Box box1, Box box2, Box box3)
+            public class Formatter
             {
-                var a = name1;
-                var b = box1.Text;
-                var c = box2.Inner.Text;
-                var d = box3.Items[0];
-                var len = name2.Length;
-                return a + b + c + d + len;
+                public string Format(Money? money) => $"{money ?? ""}";
             }
-        }
-        """).RunAsync();
+            """;
+        return Test(source, source).RunAsync();
+    }
 
     [Fact]
-    public Task PublicParamsNullableValuesFormattableStringAndNullableDisabled_AreKept()
+    public Task FlowProvenNullChecks_AreFlaggedWithoutFix()
+    {
+        const string source = """
+            #nullable enable
+            public class Detail
+            {
+                public int Type { get; set; }
+                public string Fare { get; set; } = "";
+            }
+
+            public class Fare
+            {
+                public Detail? D { get; set; }
+                public string? Ticket { get; set; }
+            }
+
+            public class Service
+            {
+                private string? _cached;
+
+                public string Work(Fare x, string? name, object o)
+                {
+                    var r = "";
+                    if (x.D?.Type == 3)
+                        r += x.D[|?|].Fare;
+
+                    if (name == null)
+                        return "";
+                    r += [|name ?? "fallback"|];
+
+                    if (x.Ticket is not null)
+                        r += x.Ticket[|?|].Trim();
+
+                    if (_cached != null)
+                        r += _cached[|?|].Trim();
+
+                    var made = new Detail();
+                    r += made[|?|].Fare;
+
+                    string? maybe = null;
+                    if (o is string s)
+                        maybe = s;
+                    if (maybe != null)
+                        r += maybe[|?|].Trim();
+
+                    if (o is string t)
+                        r += t[|?|].Trim();
+
+                    return r;
+                }
+            }
+            """;
+        return Test(source, source).RunAsync();
+    }
+
+    [Fact]
+    public Task DeclaredButUnenforcedNonNull_IsNotTrusted()
+    {
+        const string source = """
+            #nullable enable
+            using System.Collections.Generic;
+
+            namespace System.Runtime.CompilerServices { internal static class IsExternalInit { } }
+
+            public class SdciSettings
+            {
+                // No initializer, not required: missing from configuration means null at runtime.
+                public string Code { get; init; }
+            }
+
+            public class TodVirtualIssue
+            {
+                public string TicketNumber { get; set; } = "";
+            }
+
+            public class PassengerFare
+            {
+                public virtual TodVirtualIssue TodVirtualIssue { get; set; } = null!;
+                public string TicketNumber { get; set; } = "";
+            }
+
+            public class Box
+            {
+                public string Text { get; } = "";
+            }
+
+            public class Service
+            {
+                private const string DefaultCode = "X";
+
+                private string Work(SdciSettings cfg, PassengerFare pf, string name, Box box, List<Box> boxes, Dictionary<string, Box> map)
+                {
+                    var code = cfg.Code ?? DefaultCode;
+                    var ticket = pf.TodVirtualIssue?.TicketNumber ?? pf.TicketNumber;
+                    var a = name ?? "fallback";
+                    var b = box?.Text;
+                    var local = Load();
+                    var c = local?.Text;
+                    foreach (var item in boxes)
+                        b += item?.Text;
+                    map.TryGetValue("k", out var found);
+                    var d = found?.Text;
+                    var e = Load()?.Text;
+                    return code + ticket + a + b + c + d + e;
+                }
+
+                private Box Load() => null!;
+            }
+            """;
+        return Test(source, source).RunAsync();
+    }
+
+    [Fact]
+    public Task LocalsWithUnprovenWrites_AreNotTrusted()
+    {
+        const string source = """
+            #nullable enable
+            public class Box
+            {
+                public string Text { get; } = "";
+            }
+
+            public class Service
+            {
+                private string Work(object o, (Box, Box) pair)
+                {
+                    var reassigned = new Box();
+                    reassigned = Load();
+                    var r = reassigned?.Text;
+
+                    var byRef = new Box();
+                    Fill(ref byRef);
+                    r += byRef?.Text;
+
+                    var (first, _) = pair;
+                    r += first?.Text;
+
+                    var tupled = new Box();
+                    (tupled, _) = pair;
+                    r += tupled?.Text;
+
+                    if (o is var anything && anything is Box)
+                        r += anything?.ToString();
+
+                    var fresh = new Box();
+                    r += fresh[|?|].Text;
+                    return [|r ?? ""|];
+                }
+
+                private Box Load() => null!;
+                private void Fill(ref Box box) { }
+            }
+            """;
+        return Test(source, source).RunAsync();
+    }
+
+    [Fact]
+    public Task TypeChangingConditionalAccess_IsNotReported()
+    {
+        // Each of these broke the build (CS0019/CS0023) when the old fixer dropped the '?.'.
+        const string source = """
+            #nullable enable
+            using System;
+            using System.Collections.Generic;
+            using System.Linq;
+
+            public class Sundry { public bool IsDebit { get; set; } }
+            public class Device { public bool IsActive { get; set; } }
+            public class Registration
+            {
+                public bool IsActive { get; set; }
+                public Device? A { get; set; }
+            }
+            public class Pair
+            {
+                public long B { get; set; }
+                public long? C { get; set; }
+            }
+            public class Row { public DateTime DateCreated { get; set; } }
+
+            public class Service
+            {
+                public string Work(Sundry? sundry, Pair? a, Registration? x, List<Row> rows)
+                {
+                    if (sundry == null || a == null || x == null)
+                        return "";
+
+                    var notDebit = !sundry?.IsDebit ?? false;
+                    var id = (a?.B ?? a.C)?.ToString();
+                    var latest = rows.Max(sr => sr?.DateCreated) ?? DateTime.MinValue;
+                    // x was checked, so its '?.' is redundant; A was never checked, so its '?.' stays.
+                    var active = x[|?|].A?.IsActive ?? false;
+                    return $"{notDebit}{id}{latest}{active}";
+                }
+            }
+            """;
+        return Test(source, source).RunAsync();
+    }
+
+    [Fact]
+    public Task ProvenReceiverValueLift_IsReportedOnceWhenTypeIsPreserved()
+    {
+        const string source = """
+            #nullable enable
+            public class Service
+            {
+                public int Work(string? name, int? fallback)
+                {
+                    if (name == null)
+                        return 0;
+                    var len = [|name?.Length ?? 0|];
+                    var widened = name?.Length ?? fallback;
+                    return len + (widened ?? 0);
+                }
+            }
+            """;
+        return Test(source, source).RunAsync();
+    }
+
+    [Fact]
+    public Task NullableValuesFormattableStringAndNullableDisabled_AreKept()
     {
         const string source = """
             #nullable enable
@@ -115,61 +310,38 @@ public class RedundantNullCoalescingTests
     }
 
     [Fact]
-    public Task ObliviousApiAndChainedNullableValueCoalesce_PreserveFallback() => Test(
-        """
-        #nullable disable
-        public class ObliviousSdkResponse
-        {
-            public string Status { get; set; }
-            public ObliviousSdkResponse Nested { get; set; }
-        }
-
-        #nullable enable
-        public class AnnotatedBox
-        {
-            public int? OptionalCount { get; }
-            public string? MaybeName { get; }
-        }
-
-        public class Service
-        {
-            private int Work(ObliviousSdkResponse sdk, AnnotatedBox box1, AnnotatedBox box2)
+    public Task ObliviousApiAndNonNullParameter_PreserveFallback()
+    {
+        // box1 is declared non-null but nothing checked it: declaration trust alone is not proof.
+        const string source = """
+            #nullable disable
+            public class ObliviousSdkResponse
             {
-                var status = sdk.Status ?? "";
-                var nested = sdk.Nested?.Status;
-                var count = box1[|?|].OptionalCount ?? 0;
-                var len = box2[|?|].MaybeName?.Length ?? 0;
-                return status.Length + (nested?.Length ?? 0) + count + len;
+                public string Status { get; set; }
+                public ObliviousSdkResponse Nested { get; set; }
             }
-        }
-        """,
-        """
-        #nullable disable
-        public class ObliviousSdkResponse
-        {
-            public string Status { get; set; }
-            public ObliviousSdkResponse Nested { get; set; }
-        }
 
-        #nullable enable
-        public class AnnotatedBox
-        {
-            public int? OptionalCount { get; }
-            public string? MaybeName { get; }
-        }
-
-        public class Service
-        {
-            private int Work(ObliviousSdkResponse sdk, AnnotatedBox box1, AnnotatedBox box2)
+            #nullable enable
+            public class AnnotatedBox
             {
-                var status = sdk.Status ?? "";
-                var nested = sdk.Nested?.Status;
-                var count = box1.OptionalCount ?? 0;
-                var len = box2.MaybeName?.Length ?? 0;
-                return status.Length + (nested?.Length ?? 0) + count + len;
+                public int? OptionalCount { get; }
+                public string? MaybeName { get; }
             }
-        }
-        """).RunAsync();
+
+            public class Service
+            {
+                private int Work(ObliviousSdkResponse sdk, AnnotatedBox box1, AnnotatedBox box2)
+                {
+                    var status = sdk.Status ?? "";
+                    var nested = sdk.Nested?.Status;
+                    var count = box1?.OptionalCount ?? 0;
+                    var len = box2?.MaybeName?.Length ?? 0;
+                    return status.Length + (nested?.Length ?? 0) + count + len;
+                }
+            }
+            """;
+        return Test(source, source).RunAsync();
+    }
 
     private static CSharpCodeFixTest<RedundantNullCoalescingAnalyzer, RedundantNullCoalescingCodeFix, DefaultVerifier> Test(string source, string fixedSource) =>
         new() { TestCode = source, FixedCode = fixedSource };
