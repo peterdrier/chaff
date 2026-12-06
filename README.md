@@ -40,8 +40,9 @@ Chaff is a development dependency (`PrivateAssets="all"`): it runs at build time
 | [SLOP0012](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0012.md) | Comments | None | `// Arrange` / `// Act` / `// Assert` labels |
 | [SLOP0013](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0013.md) | Comments | None | `#region` / `#endregion`. **Off by default**, opt in |
 | [SLOP0014](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0014.md) | Logging | None | A `catch` that only logs the exception with a fixed message and rethrows. **Off by default**, opt in |
+| [SLOP0015](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0015.md) | Markup | None | A `style="..."` attribute in a `.cshtml` view that sets a real CSS property. **Off by default**, opt in through `.globalconfig` |
 
-Every rule reports at `suggestion` (`Info`) severity, except SLOP0013 (regions) and SLOP0014 (log-and-rethrow), which are off until you enable them. Both describe habits some teams keep on purpose. Raise or silence rules, and tune limits, in `.editorconfig`:
+Every rule reports at `suggestion` (`Info`) severity, except SLOP0013 (regions), SLOP0014 (log-and-rethrow) and SLOP0015 (inline styles), which are off until you enable them. Each describes something some teams do on purpose. Raise or silence rules, and tune limits, in `.editorconfig`:
 
 ```ini
 [*.cs]
@@ -52,6 +53,13 @@ dotnet_diagnostic.SLOP0013.severity = suggestion   # we don't like regions
 # SLOP0007 word limits (defaults: 6 and 10)
 chaff_max_method_words = 6
 chaff_max_test_words = 10
+```
+
+SLOP0015 reports in `.cshtml` files, where the compiler ignores `.editorconfig` sections. Enable it project-wide in a `.globalconfig`:
+
+```ini
+is_global = true
+dotnet_diagnostic.SLOP0015.severity = warning
 ```
 
 ## Autofix policy
