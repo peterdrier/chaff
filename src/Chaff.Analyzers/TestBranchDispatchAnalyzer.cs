@@ -21,6 +21,7 @@ public sealed class TestBranchDispatchAnalyzer : DiagnosticAnalyzer
         category: "Chaff.Testing",
         defaultSeverity: DiagnosticSeverity.Info,
         isEnabledByDefault: true,
+        helpLinkUri: HelpLinks.For(DiagnosticId),
         description: "A parameterized test that switches or branches on a string or integral parameter hides unrelated test cases behind one theory.");
 
     private static readonly ImmutableHashSet<string> ParameterizedTestAttributes = ImmutableHashSet.Create(

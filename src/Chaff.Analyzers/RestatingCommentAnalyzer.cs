@@ -24,6 +24,7 @@ public sealed class RestatingCommentAnalyzer : DiagnosticAnalyzer
         category: "Chaff.Comments",
         defaultSeverity: DiagnosticSeverity.Info,
         isEnabledByDefault: true,
+        helpLinkUri: HelpLinks.For(DiagnosticId),
         description: "A single-line comment that only restates the next statement, or an ASCII divider banner. " +
             "Comments of fewer than two content words, and section headings above an if/foreach/while with a multi-statement body, are left alone.");
 
@@ -34,6 +35,7 @@ public sealed class RestatingCommentAnalyzer : DiagnosticAnalyzer
         category: "Chaff.Comments",
         defaultSeverity: DiagnosticSeverity.Info,
         isEnabledByDefault: true,
+        helpLinkUri: HelpLinks.For(AaaDiagnosticId),
         description: "A standalone `// Arrange`, `// Act` or `// Assert` label. Separate from SLOP0006 because many teams keep these on purpose.");
 
     private static readonly DiagnosticDescriptor RegionRule = new(
@@ -43,6 +45,7 @@ public sealed class RestatingCommentAnalyzer : DiagnosticAnalyzer
         category: "Chaff.Comments",
         defaultSeverity: DiagnosticSeverity.Info,
         isEnabledByDefault: true,
+        helpLinkUri: HelpLinks.For(RegionDiagnosticId),
         description: "A #region/#endregion pair. The fix removes both directives; a named region keeps its name as a `//` comment.");
 
     private const RegexOptions Options = RegexOptions.Compiled | RegexOptions.CultureInvariant;

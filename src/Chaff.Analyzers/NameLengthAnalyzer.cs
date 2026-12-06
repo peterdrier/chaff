@@ -23,6 +23,7 @@ public sealed class NameLengthAnalyzer : DiagnosticAnalyzer
         category: "Chaff.Naming",
         defaultSeverity: DiagnosticSeverity.Info,
         isEnabledByDefault: true,
+        helpLinkUri: HelpLinks.For(DiagnosticId),
         description: "Ordinary methods should have at most 6 words (excluding Async) and no 'And' followed by a verb (LogAndVeto, not GetDateAndTime); " +
             "test methods should have at most 10 words after the first underscore segment (the method under test), at most 3 underscore-separated PascalCase parts, and no 'And' after the first part.");
 

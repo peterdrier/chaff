@@ -1,0 +1,52 @@
+using Microsoft.CodeAnalysis.Diagnostics;
+using Xunit;
+
+namespace Chaff.Tests;
+
+/// <summary>Every rule ships with a help link and a rule page, so a diagnostic always explains itself.</summary>
+public class RuleDocsTests
+{
+    public static TheoryData<string, string?> Descriptors()
+    {
+        var data = new TheoryData<string, string?>();
+        foreach (var type in typeof(RedundantDocAnalyzer).Assembly.GetTypes())
+        {
+            if (type.IsAbstract || !typeof(DiagnosticAnalyzer).IsAssignableFrom(type))
+                continue;
+
+            var analyzer = (DiagnosticAnalyzer)Activator.CreateInstance(type)!;
+            foreach (var descriptor in analyzer.SupportedDiagnostics)
+                data.Add(descriptor.Id, descriptor.HelpLinkUri);
+        }
+
+        return data;
+    }
+
+    [Theory]
+    [MemberData(nameof(Descriptors))]
+    public void EveryRule_HasHelpLinkAndRulePage(string id, string? helpLink)
+    {
+        Assert.Equal($"https://github.com/peterdrier/chaff/blob/main/docs/rules/{id}.md", helpLink);
+
+        var page = Path.Combine(RepoRoot(), "docs", "rules", id + ".md");
+        Assert.True(File.Exists(page), $"Missing rule page {page}");
+
+        var text = File.ReadAllText(page);
+        Assert.StartsWith($"# {id}:", text);
+        Assert.Contains("Code fix", text);
+
+        var readme = File.ReadAllText(Path.Combine(RepoRoot(), "README.md"));
+        Assert.Contains($"[{id}]", readme);
+    }
+
+    private static string RepoRoot()
+    {
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
+        {
+            if (File.Exists(Path.Combine(dir.FullName, "Chaff.slnx")))
+                return dir.FullName;
+        }
+
+        throw new InvalidOperationException("Chaff.slnx not found above " + AppContext.BaseDirectory);
+    }
+}

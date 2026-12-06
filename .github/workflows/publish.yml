@@ -3,7 +3,7 @@ name: Publish
 # Pushes the package to NuGet.org via trusted publishing: NuGet/login exchanges this run's GitHub
 # OIDC token for a short-lived API key, so no long-lived key is stored anywhere.
 #
-# A push to main publishes when the csproj <Version> has no v<Version> tag yet, then tags the commit.
+# A push to main publishes when the Directory.Build.props <Version> has no v<Version> tag yet, then tags the commit.
 # The tag is created only after a successful push, so a failed publish is retried by re-running.
 # A tag pushed with GITHUB_TOKEN does not start another run; --skip-duplicate covers any double run.
 
@@ -33,9 +33,9 @@ jobs:
         id: version
         shell: bash
         run: |
-          version=$(sed -n 's|.*<Version>\(.*\)</Version>.*|\1|p' src/Chaff.CodeFixes/Chaff.CodeFixes.csproj)
+          version=$(sed -n 's|.*<Version>\(.*\)</Version>.*|\1|p' Directory.Build.props)
           if [ -z "$version" ]; then
-            echo "::error::No <Version> found in src/Chaff.CodeFixes/Chaff.CodeFixes.csproj."
+            echo "::error::No <Version> found in Directory.Build.props."
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -53,7 +53,7 @@ jobs:
         shell: bash
         run: |
           if [ "v${{ steps.version.outputs.version }}" != "${{ github.ref_name }}" ]; then
-            echo "::error::Tag ${{ github.ref_name }} does not match csproj version ${{ steps.version.outputs.version }}."
+            echo "::error::Tag ${{ github.ref_name }} does not match Directory.Build.props version ${{ steps.version.outputs.version }}."
             exit 1
           fi
 

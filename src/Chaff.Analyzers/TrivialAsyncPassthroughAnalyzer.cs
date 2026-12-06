@@ -19,6 +19,7 @@ public sealed class TrivialAsyncPassthroughAnalyzer : DiagnosticAnalyzer
         category: "Chaff.Async",
         defaultSeverity: DiagnosticSeverity.Info,
         isEnabledByDefault: true,
+        helpLinkUri: HelpLinks.For(DiagnosticId),
         description: "An async method whose entire body is a single await with no using, try/catch/finally, lock, or prior statements adds a state machine for little benefit. There is deliberately no code fix: dropping async/await changes when exceptions surface (a synchronous throw in the callee escapes directly instead of inside the returned Task) and drops the method from async stack traces, so review each site by hand.");
 
     public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; } = ImmutableArray.Create(Rule);

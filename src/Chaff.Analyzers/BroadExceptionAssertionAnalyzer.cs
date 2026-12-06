@@ -19,6 +19,7 @@ public sealed class BroadExceptionAssertionAnalyzer : DiagnosticAnalyzer
         category: "Chaff.Testing",
         defaultSeverity: DiagnosticSeverity.Info,
         isEnabledByDefault: true,
+        helpLinkUri: HelpLinks.For(DiagnosticId),
         description: "Checking only that a broad BCL exception type was thrown passes for unrelated failures; capture the exception or chain a message/predicate assertion.");
 
     private static readonly ImmutableHashSet<string> BroadExceptions = ImmutableHashSet.Create(

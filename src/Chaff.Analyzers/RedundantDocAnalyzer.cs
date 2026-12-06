@@ -27,6 +27,7 @@ public sealed class RedundantDocAnalyzer : DiagnosticAnalyzer
         category: "Chaff.Comments",
         defaultSeverity: DiagnosticSeverity.Info,
         isEnabledByDefault: true,
+        helpLinkUri: HelpLinks.For(DiagnosticId),
         description: "A <summary>, <param>, <typeparam>, <returns> or <value> whose every word is already in the name or type it documents, or is a filler word or GhostDoc template residue. " +
             "The fix removes the whole block when every element is redundant; otherwise it removes redundant <param>/<returns>/<value> elements but always keeps the <summary>, so no block is left without one.");
 

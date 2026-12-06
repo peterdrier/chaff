@@ -21,6 +21,7 @@ public sealed class PartialTypeAcrossFilesAnalyzer : DiagnosticAnalyzer
         category: "Chaff.Structure",
         defaultSeverity: DiagnosticSeverity.Info,
         isEnabledByDefault: true,
+        helpLinkUri: HelpLinks.For(DiagnosticId),
         description: "partial exists for generated code; splitting a hand-written type across multiple files hides a large class instead of factoring out responsibilities. Types whose every part declares only nested types (key containers) are exempt.");
 
     public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; } = ImmutableArray.Create(Rule);

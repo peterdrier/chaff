@@ -27,6 +27,7 @@ public sealed class RedundantNullCoalescingAnalyzer : DiagnosticAnalyzer
         category: "Chaff.Nullability",
         defaultSeverity: DiagnosticSeverity.Info,
         isEnabledByDefault: true,
+        helpLinkUri: HelpLinks.For(DiagnosticId),
         description: "Flags `?? \"\"` / `?? string.Empty` inside string interpolations (fixable), and `??` or `?.` on expressions that nullable flow analysis proves non-null (not fixable). " +
             "A non-null annotation alone is not proof: configuration POCOs, EF navigations and deserialized models are routinely null despite one. " +
             "A member, field or parameter is trusted only when it is declared nullable (`T?`) and flow analysis has seen a check; " +

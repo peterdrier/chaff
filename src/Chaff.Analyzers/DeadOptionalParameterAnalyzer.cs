@@ -22,6 +22,7 @@ public sealed class DeadOptionalParameterAnalyzer : DiagnosticAnalyzer
         category: "Chaff.Design",
         defaultSeverity: DiagnosticSeverity.Info,
         isEnabledByDefault: true,
+        helpLinkUri: HelpLinks.For(DiagnosticId),
         description: "An optional parameter on a private or internal method whose default is never omitted or that is never passed any value other than its default. When the assembly declares InternalsVisibleTo, only private methods (and members of private nested types) are analyzed, because friend-assembly call sites are invisible.",
         customTags: new[] { WellKnownDiagnosticTags.CompilationEnd });
 
