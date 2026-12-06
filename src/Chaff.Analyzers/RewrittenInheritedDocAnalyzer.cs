@@ -13,14 +13,14 @@ public sealed class RewrittenInheritedDocAnalyzer : DiagnosticAnalyzer
     private static readonly DiagnosticDescriptor Rule = new(
         DiagnosticId,
         title: "Override or interface implementation rewrites its documentation",
-        messageFormat: "'{0}' overrides or implements a member; inherit its documentation instead of rewriting it",
+        messageFormat: "'{0}' repeats the documentation of the member it overrides or implements; use <inheritdoc /> instead",
         category: "Chaff.Comments",
         defaultSeverity: DiagnosticSeverity.Info,
         isEnabledByDefault: true,
         helpLinkUri: HelpLinks.For(DiagnosticId),
-        description: "An override or interface implementation with a doc comment that has no <inheritdoc>, where the base member is documented. " +
-            "The fix (replace with <inheritdoc />) is offered only when every element of the block restates the declaration or uses only words the base's matching element already has, so no information is lost. " +
-            "Builds that do not load XML docs for referenced assemblies (csc) report against metadata bases without checking them; the IDE and dotnet format check.");
+        description: "An override or interface implementation whose doc comment only paraphrases the documented base member declared in this compilation: every word is filler, a word of the declaration, or a word of the base docs. " +
+            "A doc that adds an implementation-specific fact is not reported. " +
+            "The fix (replace with <inheritdoc />) is offered only when every element matches the base's same element, and never for a block with <remarks>, <exception> or <example>.");
 
     public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; } = ImmutableArray.Create(Rule);
 
@@ -34,15 +34,16 @@ public sealed class RewrittenInheritedDocAnalyzer : DiagnosticAnalyzer
     private static void Analyze(SymbolAnalysisContext context)
     {
         var symbol = context.Symbol;
-        if (!InheritedDocs.ShouldInherit(symbol, context.Compilation, context.CancellationToken, out var baseTexts))
+        if (!InheritedDocs.ShouldInherit(symbol, context.CancellationToken, out _))
             return;
 
         foreach (var declaration in DocComments.Declarations(symbol, context.CancellationToken))
         {
-            if (DocComments.Find(declaration, context.CancellationToken) is not { } block || block.Text.Contains("<inheritdoc"))
+            if (DocComments.Find(declaration, context.CancellationToken) is not { } block
+                || !InheritedDocs.Reports(symbol, block.Text, context.CancellationToken, out var baseTexts))
                 continue;
 
-            // The fix replaces the block, so it is offered only when the base already says everything the block does.
+            // The fix replaces the block, so it is offered only when each element is matched by the base's same element.
             var properties = InheritedDocs.IsCoveredByBase(symbol, block.Text, baseTexts)
                 ? ImmutableDictionary<string, string?>.Empty.Add(CoveredByBaseProperty, "true")
                 : ImmutableDictionary<string, string?>.Empty;

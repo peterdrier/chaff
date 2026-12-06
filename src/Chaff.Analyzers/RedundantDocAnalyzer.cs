@@ -77,7 +77,6 @@ public sealed class RedundantDocAnalyzer : DiagnosticAnalyzer
 
         // Word sets are built once per symbol and element kind, not once per element (SLOP0001 was the costliest rule).
         var cache = new Dictionary<string, KnownWords>(StringComparer.Ordinal);
-        bool? ownedBySlop0002 = null;
 
         foreach (var declaration in DocComments.Declarations(symbol, context.CancellationToken))
         {
@@ -115,11 +114,9 @@ public sealed class RedundantDocAnalyzer : DiagnosticAnalyzer
             if (!evaluated.Any(e => e.Redundant))
                 continue;
 
-            // SLOP0002 owns undocumented-in-practice overrides and implementations of documented members: its fix
-            // replaces the whole block, and two conflicting fixes on one block help nobody.
-            ownedBySlop0002 ??= !block.Text.Contains("<inheritdoc")
-                && InheritedDocs.ShouldInherit(symbol, context.Compilation, context.CancellationToken, out _);
-            if (ownedBySlop0002 == true)
+            // A block that only paraphrases its documented base is SLOP0002's: its fix replaces the whole block,
+            // and two conflicting fixes on one block help nobody.
+            if (InheritedDocs.Reports(symbol, block.Text, context.CancellationToken, out _))
                 continue;
 
             var hasSummary = evaluated.Any(e => e.Tag == "summary");
@@ -178,6 +175,14 @@ public sealed class RedundantDocAnalyzer : DiagnosticAnalyzer
             }
         }
     }
+
+    /// <summary>The words a summary of <paramref name="symbol"/> may use without saying anything: its name, its type's, its parameters', and filler.</summary>
+    internal static KnownWords DeclarationWords(ISymbol symbol) =>
+        BuildKnownWords(symbol, "summary", null, null, GetParameters(symbol));
+
+    /// <summary>Removes template phrases ("Gets or sets", GhostDoc's "[bracketed words]") from normalized prose.</summary>
+    internal static string StripBoilerplate(string normalizedProse) =>
+        BoilerplatePhrases.Replace(GhostDocPhrase.Replace(normalizedProse, " "), " ");
 
     internal static bool IsJudgedTag(string tag) => tag is "summary" or "param" or "typeparam" or "returns" or "value";
 
@@ -565,7 +570,7 @@ public sealed class RedundantDocAnalyzer : DiagnosticAnalyzer
         WordTokenizer.AddNumbers(knownNumbers, identifier);
     }
 
-    private static bool MatchesAnyIdentifier(List<string> rawIdentifiers, string compound)
+    internal static bool MatchesAnyIdentifier(List<string> rawIdentifiers, string compound)
     {
         foreach (var raw in rawIdentifiers)
         {

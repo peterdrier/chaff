@@ -18,7 +18,8 @@ internal static class InheritedDocs
     private static readonly Regex AttributeValue = new(@"\w+\s*=\s*""([^""]*)""", Options);
     private static readonly Regex Tag = new("<[^>]*>", Options);
     private static readonly Regex NameOrCref = new(@"\b(name|cref)\s*=\s*""([^""]*)""", Options);
-    private static readonly Regex MemberWrapper = new(@"^\s*<member\b[^>]*>|</member>\s*$", Options);
+    private static readonly Regex Cref = new(@"\bcref\s*=\s*""([^""]*)""", Options);
+    private static readonly Regex NeverReplaced = new(@"<(remarks|exception|example)\b", Options);
 
     /// <summary>The members <paramref name="symbol"/> overrides or implements; empty when it does neither.</summary>
     public static IReadOnlyList<ISymbol> Bases(ISymbol symbol)
@@ -56,54 +57,96 @@ internal static class InheritedDocs
         return result;
     }
 
-    /// <summary>
-    /// The documentation text of <paramref name="symbol"/>, from source or from metadata. Empty when it has none,
-    /// and null when that cannot be known: the host did not load XML docs for referenced assemblies.
-    /// A command-line build (csc) never loads them; the IDE and <c>dotnet format</c> do.
-    /// </summary>
-    public static string? Text(ISymbol symbol, Compilation compilation, CancellationToken ct)
+    /// <summary>The doc comment text of a member declared in source; empty when it has none.</summary>
+    public static string Text(ISymbol symbol, CancellationToken ct)
     {
-        var symbolForDocs = symbol.OriginalDefinition;
-        if (symbolForDocs.Locations.Any(l => l.IsInSource))
+        var parts = new List<string>();
+        foreach (var declaration in DocComments.Declarations(symbol.OriginalDefinition, ct))
         {
-            var parts = new List<string>();
-            foreach (var declaration in DocComments.Declarations(symbolForDocs, ct))
-            {
-                if (DocComments.Find(declaration, ct) is { } block)
-                    parts.Add(Exterior.Replace(block.Text, " "));
-            }
-
-            return string.Join("\n", parts);
+            if (DocComments.Find(declaration, ct) is { } block)
+                parts.Add(Exterior.Replace(block.Text, " "));
         }
 
-        var xml = symbolForDocs.GetDocumentationCommentXml(cancellationToken: ct) ?? "";
-        if (xml.Trim().Length > 0)
-            return MemberWrapper.Replace(xml.Trim(), "");
-
-        return MetadataDocsAvailable(compilation, ct) ? "" : null;
-    }
-
-    /// <summary>Probe: are XML docs loaded for metadata at all? <see cref="object.ToString"/> is documented in every reference pack.</summary>
-    private static bool MetadataDocsAvailable(Compilation compilation, CancellationToken ct)
-    {
-        var toString = compilation.GetSpecialType(SpecialType.System_Object).GetMembers(nameof(ToString)).FirstOrDefault();
-        return toString is not null && (toString.GetDocumentationCommentXml(cancellationToken: ct) ?? "").Trim().Length > 0;
+        return string.Join(" ", parts);
     }
 
     /// <summary>
-    /// SLOP0002's report condition: an override or implementation whose own doc block has no <c>&lt;inheritdoc</c>,
-    /// and whose base is documented (or its docs cannot be loaded here). Inheriting from an undocumented base,
-    /// such as a package that ships no XML docs, would replace real text with nothing.
+    /// The per-symbol half of SLOP0002's report condition: <paramref name="symbol"/> overrides or implements members
+    /// that are all declared in source, and at least one of them is documented. A base in a referenced assembly is
+    /// skipped: a command-line build cannot read its docs, and framework text (TagHelper.Order) rarely says what the
+    /// implementation's own doc does.
     /// </summary>
-    public static bool ShouldInherit(ISymbol symbol, Compilation compilation, CancellationToken ct, out IReadOnlyList<string?> baseTexts)
+    public static bool ShouldInherit(ISymbol symbol, CancellationToken ct, out IReadOnlyList<string> baseTexts)
     {
-        baseTexts = Array.Empty<string?>();
+        baseTexts = Array.Empty<string>();
         var bases = Bases(symbol);
-        if (bases.Count == 0)
+        if (bases.Count == 0 || bases.Any(b => !b.OriginalDefinition.Locations.Any(l => l.IsInSource)))
             return false;
 
-        baseTexts = bases.Select(b => Text(b, compilation, ct)).ToList();
-        return baseTexts.Any(t => t is null || t.Trim().Length > 0);
+        baseTexts = bases.Select(b => Text(b, ct)).ToList();
+        return baseTexts.Any(t => t.Trim().Length > 0);
+    }
+
+    /// <summary>
+    /// SLOP0002's full report condition for one doc block: no <c>&lt;inheritdoc</c>, a documented source base, and a
+    /// block that only paraphrases it.
+    /// </summary>
+    public static bool Reports(ISymbol symbol, string block, CancellationToken ct, out IReadOnlyList<string> baseTexts)
+    {
+        baseTexts = Array.Empty<string>();
+        return !block.Contains("<inheritdoc")
+            && ShouldInherit(symbol, ct, out baseTexts)
+            && IsParaphraseOfBase(symbol, block, baseTexts);
+    }
+
+    /// <summary>
+    /// True when the block says nothing its base does not: every word is filler, a word of the declaration (member,
+    /// type and parameter names), or a word of the base docs; every number and every compound identifier appears in
+    /// the base docs or the declaration; and every <c>cref</c> names the member itself or something the base docs name.
+    /// An implementation doc that adds a fact ("Deletes only temporary entries", "resets on Clear") is documentation, not slop.
+    /// </summary>
+    public static bool IsParaphraseOfBase(ISymbol symbol, string block, IReadOnlyList<string> baseTexts)
+    {
+        var baseRaw = string.Join(" ", baseTexts);
+        var baseWords = new HashSet<string>(StringComparer.Ordinal);
+        AddWords(baseWords, baseRaw);
+
+        var declaration = RedundantDocAnalyzer.DeclarationWords(symbol);
+        var content = Exterior.Replace(block, " ");
+
+        foreach (Match cref in Cref.Matches(content))
+        {
+            var target = LastName(cref.Groups[1].Value);
+            if (target.Length > 0
+                && target != symbol.Name
+                && target != symbol.ContainingType?.Name
+                && baseRaw.IndexOf(target, StringComparison.Ordinal) < 0)
+                return false;
+        }
+
+        var prose = RedundantDocAnalyzer.StripBoilerplate(WordTokenizer.NormalizeText(Tag.Replace(content, " ")));
+
+        foreach (var compound in WordTokenizer.CompoundIdentifiers(prose))
+        {
+            if (baseRaw.IndexOf(compound, StringComparison.OrdinalIgnoreCase) < 0
+                && !RedundantDocAnalyzer.MatchesAnyIdentifier(declaration.RawIdentifiers, compound))
+                return false;
+        }
+
+        foreach (var number in WordTokenizer.Numbers(prose))
+        {
+            if (!baseWords.Contains(number) && !declaration.Numbers.Contains(number))
+                return false;
+        }
+
+        foreach (var word in WordTokenizer.Words(prose))
+        {
+            var stem = WordTokenizer.Stem(word);
+            if (!baseWords.Contains(stem) && !declaration.Known.Contains(stem))
+                return false;
+        }
+
+        return true;
     }
 
     /// <summary>
@@ -111,15 +154,16 @@ internal static class InheritedDocs
     /// restates the declaration (SLOP0001), or uses only words the base's matching element has (same tag, same
     /// name or cref). Nothing else (a plain comment, a directive, stray text) may sit in the block.
     /// </summary>
-    public static bool IsCoveredByBase(ISymbol symbol, string block, IReadOnlyList<string?> baseTexts)
+    public static bool IsCoveredByBase(ISymbol symbol, string block, IReadOnlyList<string> baseTexts)
     {
-        if (baseTexts.Count == 0 || baseTexts.Any(t => t is null))
+        // A remarks, exception or example block is never replaced, even when its words are all in the base.
+        if (baseTexts.Count == 0 || NeverReplaced.IsMatch(block))
             return false;
 
         var baseElements = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
         foreach (var text in baseTexts)
         {
-            foreach (var (key, body) in Elements(text!))
+            foreach (var (key, body) in Elements(text))
             {
                 if (!baseElements.TryGetValue(key, out var words))
                     baseElements[key] = words = new HashSet<string>(StringComparer.Ordinal);
@@ -167,17 +211,20 @@ internal static class InheritedDocs
     private static string Key(string tag, string attributes)
     {
         var name = NameOrCref.Match(attributes);
-        if (!name.Success)
-            return tag;
+        return name.Success ? tag + ":" + LastName(name.Groups[2].Value) : tag;
+    }
 
-        var value = name.Groups[2].Value.Trim();
+    /// <summary><c>M:Ns.Type.Method(System.Int32)</c> and <c>Type.Method{T}</c> both become <c>Method</c>.</summary>
+    private static string LastName(string reference)
+    {
+        var value = reference.Trim();
         if (value.Length > 2 && value[1] == ':')
             value = value.Substring(2);
         var cut = value.IndexOfAny(new[] { '(', '{', '<', '`' });
         if (cut >= 0)
             value = value.Substring(0, cut);
         var dot = value.LastIndexOf('.');
-        return tag + ":" + (dot >= 0 ? value.Substring(dot + 1) : value);
+        return dot >= 0 ? value.Substring(dot + 1) : value;
     }
 
     private static void AddWords(HashSet<string> target, string text)

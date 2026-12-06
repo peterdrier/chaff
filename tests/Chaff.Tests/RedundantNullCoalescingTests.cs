@@ -343,6 +343,52 @@ public class RedundantNullCoalescingTests
         return Test(source, source).RunAsync();
     }
 
+    [Fact]
+    public Task HumansTrustBoundaries_AreNotReported()
+    {
+        // Regressions from the Humans audit. Every value is declared non-null (or oblivious) and can still be null at
+        // run time: a model-bound "?filter=", an SDK property that is null unless expanded, Roslyn's
+        // ContainingNamespace on the global namespace, and a TagHelper minimized attribute's Value.
+        const string source = """
+            #nullable enable
+            public class Charge { }
+            public class PaymentIntent { public Charge LatestCharge { get; set; } = null!; }
+            public class Session { public PaymentIntent PaymentIntent { get; set; } = null!; }
+
+            public interface INamespaceSymbol { string ToDisplayString(); }
+            public interface ISymbol { INamespaceSymbol ContainingNamespace { get; } }
+
+            public class TagHelperAttribute { public object Value { get; } = null!; }
+            public class TagHelperAttributeList { public TagHelperAttribute this[string name] => null!; }
+            public class TagHelperOutput { public TagHelperAttributeList Attributes { get; } = new(); }
+
+            public class Category { public string Name { get; set; } = ""; public string Slug { get; set; } = ""; }
+            public class Entry { public Category? Category { get; set; } }
+
+            public class Controller
+            {
+                public string Index(string filter = "all") => ParseQuery(filter);
+
+                private static string ParseQuery(string filter) => filter?.ToLowerInvariant() ?? "all";
+
+                public Charge? Latest(Session session)
+                {
+                    var intent = session.PaymentIntent;
+                    return intent?.LatestCharge;
+                }
+
+                public string? Namespace(ISymbol symbol) => symbol?.ContainingNamespace?.ToDisplayString();
+
+                public string? CssClass(TagHelperOutput output) => output.Attributes["class"]?.Value?.ToString();
+
+                // Fixing the first '?.' would make Category non-null by flow and flag the second on the next pass.
+                // Neither is reported (Category is unchecked), and SLOP0011 has no fix for '?.' at all.
+                public string Describe(Entry e) => (e.Category?.Name ?? "") + (e.Category?.Slug ?? "");
+            }
+            """;
+        return Test(source, source).RunAsync();
+    }
+
     private static CSharpCodeFixTest<RedundantNullCoalescingAnalyzer, RedundantNullCoalescingCodeFix, DefaultVerifier> Test(string source, string fixedSource) =>
         new() { TestCode = source, FixedCode = fixedSource };
 }
