@@ -22,14 +22,15 @@ public sealed class DeadOptionalParameterAnalyzer : DiagnosticAnalyzer
         category: "Chaff.Design",
         defaultSeverity: DiagnosticSeverity.Info,
         isEnabledByDefault: true,
-        description: "An optional parameter on a private or internal method whose default is never omitted or that is never passed any value other than its default.",
+        description: "An optional parameter on a private or internal method whose default is never omitted or that is never passed any value other than its default. When the assembly declares InternalsVisibleTo, only private methods (and members of private nested types) are analyzed, because friend-assembly call sites are invisible.",
         customTags: new[] { WellKnownDiagnosticTags.CompilationEnd });
 
     public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; } = ImmutableArray.Create(Rule);
 
     public override void Initialize(AnalysisContext context)
     {
-        context.ConfigureGeneratedCodeAnalysis(GeneratedCodeAnalysisFlags.None);
+        // Analyze (but never report in) generated code: a generated call that omits an argument must still count.
+        context.ConfigureGeneratedCodeAnalysis(GeneratedCodeAnalysisFlags.Analyze);
         context.EnableConcurrentExecution();
         context.RegisterCompilationStartAction(OnCompilationStart);
     }
@@ -37,13 +38,34 @@ public sealed class DeadOptionalParameterAnalyzer : DiagnosticAnalyzer
     private static void OnCompilationStart(CompilationStartAnalysisContext context)
     {
         var cancellationTokenType = context.Compilation.GetTypeByMetadataName("System.Threading.CancellationToken");
+
+        // With InternalsVisibleTo a friend assembly can call `internal` methods, and its call sites are invisible here.
+        var privateOnly = HasInternalsVisibleTo(context.Compilation.Assembly);
         var eligibleMethods = new ConcurrentBag<IMethodSymbol>();
         var usageMap = new ConcurrentDictionary<IMethodSymbol, MethodUsage>(SymbolEqualityComparer.Default);
+
+        // Call sites the binder cannot see: `dynamic` member calls, and code in inactive #if branches (another
+        // configuration or target framework may compile them). Methods named there are never offered the fix.
+        var dynamicNames = new ConcurrentDictionary<string, byte>(StringComparer.Ordinal);
+        var disabledText = new ConcurrentBag<string>();
+
+        context.RegisterOperationAction(
+            ctx => dynamicNames.TryAdd(((IDynamicMemberReferenceOperation)ctx.Operation).MemberName, 0),
+            OperationKind.DynamicMemberReference);
+
+        context.RegisterSyntaxTreeAction(ctx =>
+        {
+            foreach (var trivia in ctx.Tree.GetRoot(ctx.CancellationToken).DescendantTrivia(descendIntoTrivia: true))
+            {
+                if (trivia.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.DisabledTextTrivia))
+                    disabledText.Add(trivia.ToString());
+            }
+        });
 
         context.RegisterSymbolAction(ctx =>
         {
             var method = (IMethodSymbol)ctx.Symbol;
-            if (!IsEligibleMethod(method))
+            if (!IsEligibleMethod(method, privateOnly))
                 return;
 
             if (!method.Parameters.Any(p => IsEligibleOptionalParameter(p, cancellationTokenType)))
@@ -56,7 +78,7 @@ public sealed class DeadOptionalParameterAnalyzer : DiagnosticAnalyzer
         {
             var invocation = (IInvocationOperation)ctx.Operation;
             var target = NormalizeMethod(invocation.TargetMethod);
-            if (!IsEligibleMethod(target) || !target.Parameters.Any(p => p.HasExplicitDefaultValue))
+            if (!IsEligibleMethod(target, privateOnly) || !target.Parameters.Any(p => p.HasExplicitDefaultValue))
                 return;
 
             var usage = usageMap.GetOrAdd(target, static m => new MethodUsage(m.Parameters.Length));
@@ -67,7 +89,7 @@ public sealed class DeadOptionalParameterAnalyzer : DiagnosticAnalyzer
         {
             var methodRef = (IMethodReferenceOperation)ctx.Operation;
             var target = NormalizeMethod(methodRef.Method);
-            if (!IsEligibleMethod(target) || !target.Parameters.Any(p => p.HasExplicitDefaultValue))
+            if (!IsEligibleMethod(target, privateOnly) || !target.Parameters.Any(p => p.HasExplicitDefaultValue))
                 return;
 
             var usage = usageMap.GetOrAdd(target, static m => new MethodUsage(m.Parameters.Length));
@@ -80,6 +102,11 @@ public sealed class DeadOptionalParameterAnalyzer : DiagnosticAnalyzer
             {
                 if (!usageMap.TryGetValue(method, out var usage) || usage.CallCount == 0 || usage.UsedAsMethodGroup)
                     continue;
+
+                if (dynamicNames.ContainsKey(method.Name))
+                    continue;
+
+                var hiddenCallSite = disabledText.Any(t => t.IndexOf(method.Name, StringComparison.Ordinal) >= 0);
 
                 var parameters = method.Parameters;
                 for (var i = 0; i < parameters.Length; i++)
@@ -100,7 +127,10 @@ public sealed class DeadOptionalParameterAnalyzer : DiagnosticAnalyzer
                     }
                     else if (!usage.WasOmitted(i) && CanSafelyDropDefault(parameters, i, usage, cancellationTokenType))
                     {
-                        var properties = ImmutableDictionary<string, string?>.Empty.Add(CanRemoveDefaultProperty, "true");
+                        // The fix (drop the default) must not break a call site the compiler did not bind here.
+                        var properties = !hiddenCallSite
+                            ? ImmutableDictionary<string, string?>.Empty.Add(CanRemoveDefaultProperty, "true")
+                            : ImmutableDictionary<string, string?>.Empty;
                         ctx.ReportDiagnostic(Diagnostic.Create(
                             Rule,
                             param.Locations[0],
@@ -142,7 +172,12 @@ public sealed class DeadOptionalParameterAnalyzer : DiagnosticAnalyzer
         return original.PartialDefinitionPart ?? original;
     }
 
-    private static bool IsEligibleMethod(IMethodSymbol method)
+    private static bool HasInternalsVisibleTo(IAssemblySymbol assembly) =>
+        assembly.GetAttributes().Any(a =>
+            a.AttributeClass is { Name: "InternalsVisibleToAttribute" } attr
+            && attr.ContainingNamespace?.ToDisplayString() == "System.Runtime.CompilerServices");
+
+    private static bool IsEligibleMethod(IMethodSymbol method, bool privateOnly)
     {
         if (method.MethodKind != MethodKind.Ordinary || method.IsImplicitlyDeclared)
             return false;
@@ -154,6 +189,9 @@ public sealed class DeadOptionalParameterAnalyzer : DiagnosticAnalyzer
             return false;
 
         if (method.ContainingType is null || method.Locations.Length == 0 || !method.Locations[0].IsInSource)
+            return false;
+
+        if (privateOnly && !IsPrivateToAssembly(method))
             return false;
 
         // Avoid double-reporting partial methods; analyze only the defining part.
@@ -171,6 +209,21 @@ public sealed class DeadOptionalParameterAnalyzer : DiagnosticAnalyzer
         }
 
         return true;
+    }
+
+    /// <summary>True when no other assembly can name the method: it is private, or sits inside a private nested type.</summary>
+    private static bool IsPrivateToAssembly(IMethodSymbol method)
+    {
+        if (method.DeclaredAccessibility == Accessibility.Private)
+            return true;
+
+        for (var type = method.ContainingType; type is not null; type = type.ContainingType)
+        {
+            if (type.DeclaredAccessibility == Accessibility.Private)
+                return true;
+        }
+
+        return false;
     }
 
     private static bool IsEligibleOptionalParameter(IParameterSymbol parameter, INamedTypeSymbol? cancellationTokenType)

@@ -7,7 +7,7 @@ namespace Chaff.Tests;
 public class TrivialAsyncPassthroughTests
 {
     [Fact]
-    public Task ExpressionAndBlockPassthroughs_AreSimplified() => Test(
+    public Task ExpressionAndBlockPassthroughs_AreFlagged() => Test(
         """
         using System.Threading.Tasks;
 
@@ -29,29 +29,6 @@ public class TrivialAsyncPassthroughTests
             }
 
             [|async|] Task RunPrivateAsync() => await PingAsync();
-        }
-        """,
-        """
-        using System.Threading.Tasks;
-
-        public class Client
-        {
-            private Task<string> FetchAsync() => Task.FromResult("");
-            private Task PingAsync() => Task.CompletedTask;
-
-            public Task<string> GetAsync() => FetchAsync();
-
-            public Task<string> GetBlockAsync()
-            {
-                return FetchAsync();
-            }
-
-            public Task RunAsync()
-            {
-                return PingAsync();
-            }
-
-            Task RunPrivateAsync() => PingAsync();
         }
         """).RunAsync();
 
@@ -103,9 +80,20 @@ public class TrivialAsyncPassthroughTests
                 private Task<string> FormatAsync(string s) => Task.FromResult(s);
             }
             """;
-        return Test(source, source).RunAsync();
+        return Test(source).RunAsync();
     }
 
-    private static CSharpCodeFixTest<TrivialAsyncPassthroughAnalyzer, TrivialAsyncPassthroughCodeFix, DefaultVerifier> Test(string source, string fixedSource) =>
-        new() { TestCode = source, FixedCode = fixedSource };
+    [Fact]
+    public void HasNoCodeFix()
+    {
+        // Dropping async/await changes when exceptions surface, so SLOP0003 must never ship an autofix.
+        var fixers = typeof(RedundantDocCodeFix).Assembly.GetTypes()
+            .Where(t => typeof(Microsoft.CodeAnalysis.CodeFixes.CodeFixProvider).IsAssignableFrom(t) && !t.IsAbstract)
+            .Select(t => (Microsoft.CodeAnalysis.CodeFixes.CodeFixProvider)Activator.CreateInstance(t)!);
+        Assert.DoesNotContain(fixers, f => f.FixableDiagnosticIds.Contains(TrivialAsyncPassthroughAnalyzer.DiagnosticId));
+    }
+
+    // EmptyCodeFixProvider: SLOP0003 deliberately has no fix (see HasNoCodeFix).
+    private static CSharpCodeFixTest<TrivialAsyncPassthroughAnalyzer, EmptyCodeFixProvider, DefaultVerifier> Test(string source) =>
+        new() { TestCode = source };
 }

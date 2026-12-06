@@ -97,6 +97,92 @@ public class DeadOptionalParameterTests
         return Test(source, source).RunAsync();
     }
 
+    [Fact]
+    public Task InternalsVisibleTo_LimitsToPrivateMethods() => Test(
+        """
+        [assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Friend.Tests")]
+
+        public class Service
+        {
+            public void Run()
+            {
+                Save("a", true);
+                Import("x", "y");
+                new Hidden().Load(1, 2);
+                new Nested().Load(1, 2);
+            }
+
+            private void Save(string name, bool [|force|] = false) { }
+
+            // A friend assembly may omit 'code'; changing this would break it with CS7036.
+            internal void Import(string name, string? code = null) { }
+
+            private class Hidden
+            {
+                internal void Load(int a, int [|b|] = 0) { }
+            }
+
+            internal class Nested
+            {
+                internal void Load(int a, int b = 0) { }
+            }
+        }
+        """,
+        """
+        [assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Friend.Tests")]
+
+        public class Service
+        {
+            public void Run()
+            {
+                Save("a", true);
+                Import("x", "y");
+                new Hidden().Load(1, 2);
+                new Nested().Load(1, 2);
+            }
+
+            private void Save(string name, bool force) { }
+
+            // A friend assembly may omit 'code'; changing this would break it with CS7036.
+            internal void Import(string name, string? code = null) { }
+
+            private class Hidden
+            {
+                internal void Load(int a, int b) { }
+            }
+
+            internal class Nested
+            {
+                internal void Load(int a, int b = 0) { }
+            }
+        }
+        """).RunAsync();
+
+    [Fact]
+    public Task CallSitesInInactiveCodeOrDynamic_BlockTheFix()
+    {
+        const string source = """
+            public class Service
+            {
+                public void Run(dynamic d)
+                {
+                    Save("a", true);
+            #if NEVER_DEFINED
+                    Save("b");
+            #endif
+                    Load(1, 2);
+                    d.Load(1);
+                }
+
+                // Flagged (the compiled call never omits it), but the fix would break the NEVER_DEFINED build.
+                private void Save(string name, bool [|force|] = false) { }
+
+                private void Load(int a, int b = 0) { }
+            }
+            """;
+        return Test(source, source).RunAsync();
+    }
+
     private static CSharpCodeFixTest<DeadOptionalParameterAnalyzer, DeadOptionalParameterCodeFix, DefaultVerifier> Test(string source, string fixedSource) =>
         new()
         {
