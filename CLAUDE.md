@@ -23,7 +23,7 @@ Past failures that shaped this rule (CBE audit, 547k lines):
 Every rule needs all of these, in the same change:
 
 1. The analyzer in `src/Chaff.Analyzers`, and the descriptor's `helpLinkUri: HelpLinks.For(id)`.
-2. A page at `docs/rules/SLOPxxxx.md`: what it flags, why it is slop, a flagged example, the better version, and what the code fix does (or why there is none). `RuleDocsTests` fails without it.
+2. A page at `docs/rules/SLOPxxxx.md`, opening with a one-line `**Intent:**` (what the code should be, so a fix aims at the purpose rather than the letter of the rule), then what it flags, why it is slop, a flagged example, the better version, and what the code fix does (or why there is none). `RuleDocsTests` fails without it.
 3. A row in `README.md`'s rule table.
 4. An entry in `src/Chaff.Analyzers/AnalyzerReleases.Unshipped.md` for a new ID or a changed category or severity.
 5. Tests in `tests/Chaff.Tests`: true positives, the false-positive shapes you know about, and for a fixer, the exact fixed output. Real-world false positives become regression tests.
