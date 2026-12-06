@@ -38,7 +38,7 @@ Chaff is a development dependency (`PrivateAssets="all"`): it runs at build time
 | [SLOP0010](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0010.md) | Messages | None | A failure message that joins causes with `or` ("invalid or expired") |
 | [SLOP0011](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0011.md) | Nullability | Only `?? ""` inside interpolation | `?? ""` in an interpolation, or `??`/`?.` on a value flow analysis **proves** non-null |
 | [SLOP0012](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0012.md) | Comments | Deletes the line, tidies blank lines | `// Arrange` / `// Act` / `// Assert` labels |
-| [SLOP0013](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0013.md) | Comments | Removes the pair, keeps the region's name as a comment | `#region` / `#endregion`. **Off by default**, opt in |
+| [SLOP0013](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0013.md) | Comments | None | `#region` / `#endregion`. **Off by default**, opt in |
 
 Every rule reports at `suggestion` (`Info`) severity, except SLOP0013 (regions), which is off until you enable it. Raise or silence rules, and tune limits, in `.editorconfig`:
 
@@ -60,6 +60,7 @@ chaff_max_test_words = 10
 Each fix is judged by its worst case, not by how often it is right. That is why some rules have no fix, or fix only their safest shape:
 
 - **SLOP0003** has no fix, because removing `async`/`await` changes when exceptions surface.
+- **SLOP0013** (`#region`) has no fix, and is off by default. How to restructure a region is the team's call.
 - **SLOP0011** fixes only `?? ""` inside a string interpolation. Removing any other null guard rests on analysis that can be wrong.
 - **SLOP0009** removes a default value only when every call site visible to the compiler passes the argument. It withholds the fix when a friend assembly (`InternalsVisibleTo`), a `dynamic` call or an inactive `#if` branch could be hiding a call.
 
@@ -67,7 +68,6 @@ Documentation and comment fixes cannot cause runtime bugs, but they still must n
 
 - **SLOP0001** never leaves a doc block without a `<summary>`.
 - **SLOP0002** reports only docs that paraphrase their base, and never replaces a block with an `<inheritdoc />` that inherits less.
-- **SLOP0013** keeps a region's name as a comment.
 - The comment fixes never leave stray blank lines.
 
 ## Running fixes in bulk

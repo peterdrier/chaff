@@ -11,7 +11,6 @@ public class RestatingCommentTests
         """
         public class OrderService
         {
-            {|SLOP0013:#region Helpers|}
             public string LoadOrder(int orderId)
             {
                 {|SLOP0012:// Arrange|}
@@ -24,7 +23,6 @@ public class RestatingCommentTests
                 {|SLOP0006:// Return the order name|}
                 return orderName;
             }
-            {|SLOP0013:#endregion|}
 
             private string GetOrderName(int orderId) => "";
             private void SaveOrderName(string orderName) { }
@@ -33,7 +31,6 @@ public class RestatingCommentTests
         """
         public class OrderService
         {
-            // Helpers
             public string LoadOrder(int orderId)
             {
                 var orderName = GetOrderName(orderId);
@@ -47,32 +44,21 @@ public class RestatingCommentTests
         """).RunAsync();
 
     [Fact]
-    public Task RegionRemoval_KeepsNamesAndLeavesNoBlankLineDebris() => Test(
-        """
-        public class Account
-        {
-            {|SLOP0013:#region Fields|}
+    public Task Regions_AreReportedButNeverRewritten()
+    {
+        // SLOP0013 has no fix: removing a team's regions, or turning them into comments, is not better for that team.
+        const string source = """
+            public class Account
+            {
+                {|SLOP0013:#region Fields|}
 
-            private int _a;
+                private int _a;
 
-            {|SLOP0013:#endregion|}
-
-            {|SLOP0013:#region|}
-
-            private int _b;
-
-            {|SLOP0013:#endregion|}
-        }
-        """,
-        """
-        public class Account
-        {
-            // Fields
-            private int _a;
-
-            private int _b;
-        }
-        """).RunAsync();
+                {|SLOP0013:#endregion|}
+            }
+            """;
+        return Test(source, source).RunAsync();
+    }
 
     [Fact]
     public Task AaaRemoval_LeavesNoBlankLineAfterBrace() => Test(

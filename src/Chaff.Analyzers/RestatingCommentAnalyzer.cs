@@ -48,7 +48,7 @@ public sealed class RestatingCommentAnalyzer : DiagnosticAnalyzer
         isEnabledByDefault: false,
         helpLinkUri: HelpLinks.For(RegionDiagnosticId),
         description: "A #region/#endregion pair. Disabled by default; enable it with dotnet_diagnostic.SLOP0013.severity. " +
-            "The fix removes both directives; a named region keeps its name as a `//` comment.");
+            "There is no fix: how to restructure a region is the team's call.");
 
     private const RegexOptions Options = RegexOptions.Compiled | RegexOptions.CultureInvariant;
 

@@ -7,7 +7,7 @@ Roslyn analyzers and code fixes for slop: code and comments that add bulk withou
 **If an autofix could possibly introduce a bug, it fails automatically. If a fix can't be made perfect, ship the diagnostic with no autofix.**
 
 - Judge each fixer by its **worst case**, not its average precision. "Right 99% of the time" is a failing fixer.
-- Doc-only and comment-only fixes cannot cause runtime bugs, but they still must not **break a build** (CS1573, CS1028, CS7036, ...) or **lose information** (a region name, a `<remarks>` the base doc lacks, a summary that leaves a block headless).
+- Doc-only and comment-only fixes cannot cause runtime bugs, but they still must not **break a build** (CS1573, CS1028, CS7036, ...) or **lose information** (a `<remarks>` the base doc lacks, a summary that leaves a block headless).
 - When a diagnostic shape is only *sometimes* safe to fix, put a property on the diagnostic (see `RedundantDocAnalyzer.NoFixProperty`, `RewrittenInheritedDocAnalyzer.CoveredByBaseProperty`, `DeadOptionalParameterAnalyzer.CanRemoveDefaultProperty`, `RedundantNullCoalescingAnalyzer.FixInterpolationEmpty`), and have the fixer register only when the property is present.
 - Every fixer's limits are written down in its rule page under **What the code fix does**, including what it never does.
 - If you cannot argue in one paragraph why a fix is always behaviour-preserving, remove the fix.
