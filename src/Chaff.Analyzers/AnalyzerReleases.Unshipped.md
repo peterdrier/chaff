@@ -5,4 +5,5 @@
 
 Rule ID | Category | Severity | Notes
 --------|----------|----------|-------
-SLOP0001 | Chaff.Comments | Info | XML summary only restates the member name
+SLOP0001 | Chaff.Comments | Info | XML doc element only restates the declaration
+SLOP0002 | Chaff.Comments | Info | Override or interface implementation rewrites its documentation
