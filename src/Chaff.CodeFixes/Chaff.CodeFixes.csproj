@@ -9,7 +9,7 @@
   <PropertyGroup>
     <IsPackable>true</IsPackable>
     <PackageId>Chaff</PackageId>
-    <Version>0.1.0</Version>
+    <Version>0.2.0</Version>
     <Authors>Peter Drier</Authors>
     <Description>Roslyn analyzers and code fixes for slop: code and comments that add bulk without adding meaning.</Description>
     <PackageTags>analyzers;roslyn;slop;code-quality</PackageTags>

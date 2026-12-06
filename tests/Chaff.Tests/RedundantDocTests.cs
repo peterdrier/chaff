@@ -93,6 +93,165 @@ public class RedundantDocTests
         }
         """).RunAsync();
 
+    [Fact]
+    public Task SeeCrefToDistinctSymbol_IsKept()
+    {
+        const string source = """
+            using System.Threading.Tasks;
+
+            public class LegalDocument { }
+            public class LegalDocumentVersion { }
+
+            public interface ILegalDocumentRepository
+            {
+                /// <summary>With its <see cref="LegalDocument"/>.</summary>
+                Task<LegalDocumentVersion?> GetVersionByIdAsync(int id);
+            }
+
+            public static class BackdoorOAuthClients { }
+
+            public class BackdoorOAuthConnection
+            {
+                /// <summary>The client id, from <see cref="BackdoorOAuthClients"/>.</summary>
+                public string ClientId { get; } = "";
+            }
+            """;
+        return Test(source, source).RunAsync();
+    }
+
+    [Fact]
+    public Task DomainNounEventInProse_IsKept()
+    {
+        const string source = """
+            using System;
+
+            namespace System.Runtime.CompilerServices { internal static class IsExternalInit { } }
+
+            public readonly struct LocalDate { }
+
+            /// <summary>Start and end are event-local hours on <paramref name="localDate"/>.</summary>
+            public record ShiftRow(Guid userId, Guid teamId, LocalDate localDate, int startHourLocal, int endHourLocal);
+            """;
+        return Test(source, source).RunAsync();
+    }
+
+    [Fact]
+    public Task DisjunctionAndNegation_AreKept()
+    {
+        const string source = """
+            public static class FinanceRoles
+            {
+                /// <summary>Admin or Finance Admin.</summary>
+                public static bool IsFinanceAdmin(string role) => role is "Admin" or "FinanceAdmin";
+
+                /// <summary>Not active.</summary>
+                public static bool IsActive(bool active) => !active;
+
+                /// <summary>User without roles.</summary>
+                public static bool HasUserRoles(string user) => false;
+            }
+            """;
+        return Test(source, source).RunAsync();
+    }
+
+    [Fact]
+    public Task BoilerplateGetsOrSets_IsStillRemoved() => Test(
+        """
+        public class Account
+        {
+            /// [|<summary>Gets or sets the account name.</summary>|]
+            public string Name { get; set; } = "";
+
+            /// [|<summary>Gets or sets a value indicating whether the account is active.</summary>|]
+            public bool IsActive { get; set; }
+        }
+        """,
+        """
+        public class Account
+        {
+            public string Name { get; set; } = "";
+
+            public bool IsActive { get; set; }
+        }
+        """).RunAsync();
+
+    [Fact]
+    public Task ConcretePascalCaseIdentifier_IsNotForgivenByContainingType()
+    {
+        const string source = """
+            public interface IIssueQueueOwner
+            {
+                /// <summary>An IssuesResource key.</summary>
+                string AreaLabelResourceKey { get; }
+            }
+            """;
+        return Test(source, source).RunAsync();
+    }
+
+    [Fact]
+    public Task RouteAndUrlLiterals_AreKept()
+    {
+        const string source = """
+            /// <summary>The /Settings#gate tab.</summary>
+            public class GateSettingsTabViewComponentTests
+            {
+                /// <summary>GET /api/version.</summary>
+                public void GetApiVersion() { }
+            }
+            """;
+        return Test(source, source).RunAsync();
+    }
+
+    [Fact]
+    public Task CurlyApostrophePossessive_IsNormalized() => Test(
+        """
+        public class Section
+        {
+            /// [|<summary>The section’s name.</summary>|]
+            public string Name { get; set; } = "";
+        }
+        """,
+        """
+        public class Section
+        {
+            public string Name { get; set; } = "";
+        }
+        """).RunAsync();
+
+    [Fact]
+    public Task PartialParamSet_IsFlaggedButNotRemovedToAvoidCS1573()
+    {
+        const string source = """
+            public class UserService
+            {
+                /// <summary>Loads the user record with optional suspended accounts.</summary>
+                /// [|<param name="id">The id.</param>|]
+                /// <param name="includeSuspended">When true, returns suspended accounts too.</param>
+                public string GetUser(int id, bool includeSuspended) => "";
+            }
+            """;
+        return Test(source, source).RunAsync();
+    }
+
+    [Fact]
+    public Task AllRedundantParams_AreRemovedTogether() => Test(
+        """
+        public class UserService
+        {
+            /// <summary>Loads the user record with optional suspended accounts.</summary>
+            /// [|<param name="id">The id.</param>|]
+            /// [|<param name="includeSuspended">The includeSuspended.</param>|]
+            public string GetUser(int id, bool includeSuspended) => "";
+        }
+        """,
+        """
+        public class UserService
+        {
+            /// <summary>Loads the user record with optional suspended accounts.</summary>
+            public string GetUser(int id, bool includeSuspended) => "";
+        }
+        """).RunAsync();
+
     private static CSharpCodeFixTest<RedundantDocAnalyzer, RedundantDocCodeFix, DefaultVerifier> Test(string source, string fixedSource) =>
         new() { TestCode = source, FixedCode = fixedSource };
 }
