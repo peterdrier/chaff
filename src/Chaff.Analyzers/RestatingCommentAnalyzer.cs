@@ -44,9 +44,11 @@ public sealed class RestatingCommentAnalyzer : DiagnosticAnalyzer
         messageFormat: "{0}",
         category: "Chaff.Comments",
         defaultSeverity: DiagnosticSeverity.Info,
-        isEnabledByDefault: true,
+        // Off by default: regions are a team convention, and many codebases use them on purpose. Opt in per repo.
+        isEnabledByDefault: false,
         helpLinkUri: HelpLinks.For(RegionDiagnosticId),
-        description: "A #region/#endregion pair. The fix removes both directives; a named region keeps its name as a `//` comment.");
+        description: "A #region/#endregion pair. Disabled by default; enable it with dotnet_diagnostic.SLOP0013.severity. " +
+            "The fix removes both directives; a named region keeps its name as a `//` comment.");
 
     private const RegexOptions Options = RegexOptions.Compiled | RegexOptions.CultureInvariant;
 

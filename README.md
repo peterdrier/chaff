@@ -38,14 +38,15 @@ Chaff is a development dependency (`PrivateAssets="all"`): it runs at build time
 | [SLOP0010](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0010.md) | Messages | None | A failure message that joins causes with `or` ("invalid or expired") |
 | [SLOP0011](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0011.md) | Nullability | Only `?? ""` inside interpolation | `?? ""` in an interpolation, or `??`/`?.` on a value flow analysis **proves** non-null |
 | [SLOP0012](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0012.md) | Comments | Deletes the line, tidies blank lines | `// Arrange` / `// Act` / `// Assert` labels |
-| [SLOP0013](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0013.md) | Comments | Removes the pair, keeps the region's name as a comment | `#region` / `#endregion` |
+| [SLOP0013](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0013.md) | Comments | Removes the pair, keeps the region's name as a comment | `#region` / `#endregion`. **Off by default**, opt in |
 
-Every rule reports at `suggestion` (`Info`) severity. Raise or silence rules, and tune limits, in `.editorconfig`:
+Every rule reports at `suggestion` (`Info`) severity, except SLOP0013 (regions), which is off until you enable it. Raise or silence rules, and tune limits, in `.editorconfig`:
 
 ```ini
 [*.cs]
 dotnet_diagnostic.SLOP0001.severity = warning
-dotnet_diagnostic.SLOP0012.severity = none   # we like our AAA labels
+dotnet_diagnostic.SLOP0012.severity = none         # we like our AAA labels
+dotnet_diagnostic.SLOP0013.severity = suggestion   # we don't like regions
 
 # SLOP0007 word limits (defaults: 6 and 10)
 chaff_max_method_words = 6

@@ -180,6 +180,14 @@ public class RestatingCommentTests
         return Test(source, source).RunAsync();
     }
 
+    [Fact]
+    public void Regions_AreOffByDefault()
+    {
+        // Many teams use regions on purpose: SLOP0013 reports nothing until a repo turns it on.
+        var region = new RestatingCommentAnalyzer().SupportedDiagnostics.Single(d => d.Id == RestatingCommentAnalyzer.RegionDiagnosticId);
+        Assert.False(region.IsEnabledByDefault);
+    }
+
     private static CSharpCodeFixTest<RestatingCommentAnalyzer, RestatingCommentCodeFix, DefaultVerifier> Test(string source, string fixedSource) =>
         new() { TestCode = source, FixedCode = fixedSource };
 }

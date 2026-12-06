@@ -6,4 +6,4 @@
 Rule ID | Category | Severity | Notes
 --------|----------|----------|-------
 SLOP0012 | Chaff.Comments | Info | Arrange/Act/Assert scaffold comment (split from SLOP0006)
-SLOP0013 | Chaff.Comments | Info | #region directive (split from SLOP0006)
+SLOP0013 | Chaff.Comments | Disabled | #region directive (split from SLOP0006; off by default)

@@ -34,7 +34,7 @@ New IDs take the next free number. Never reuse or renumber an ID.
 
 - Analyzers target `netstandard2.0` and Roslyn 4.8 (the .NET 8 SDK). Use no newer Roslyn APIs.
 - Analyzers do no file or network IO (`EnforceExtendedAnalyzerRules`). They are deterministic: no clocks, no randomness, no models.
-- Rules default to `Info` (suggestion). Users opt in to stricter levels.
+- Rules default to `Info` (suggestion). Users opt in to stricter levels. A rule against a deliberate team convention (SLOP0013, `#region`) ships disabled, and users opt in.
 - Watch the cost. Chaff runs in every build: prefilter syntactically before calling `GetSymbolInfo`, and cache per-symbol work.
 - `TreatWarningsAsErrors` is on. Keep the build at zero warnings.
 
