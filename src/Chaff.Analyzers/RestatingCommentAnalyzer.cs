@@ -82,7 +82,8 @@ public sealed class RestatingCommentAnalyzer : DiagnosticAnalyzer
         var root = context.Tree.GetRoot(context.CancellationToken);
         var reportedSpans = new HashSet<int>();
 
-        // 1. Scaffold trivia anywhere in the tree: #region/#endregion, standalone AAA comments, ASCII dividers.
+        // Scaffold trivia anywhere in the tree (#region/#endregion, standalone AAA comments, ASCII dividers), and
+        // comments restating the statement below them.
         foreach (var trivia in root.DescendantTrivia(descendIntoTrivia: true))
         {
             if (trivia.IsKind(SyntaxKind.RegionDirectiveTrivia) || trivia.IsKind(SyntaxKind.EndRegionDirectiveTrivia))
@@ -135,42 +136,67 @@ public sealed class RestatingCommentAnalyzer : DiagnosticAnalyzer
                         trivia.GetLocation(),
                         $"Remove standalone '// {body}' scaffold comment"));
                 }
+
+                continue;
+            }
+
+            // A `//` comment directly before a statement, restating that statement.
+            if (RestatesOwningStatement(trivia, body) && reportedSpans.Add(trivia.SpanStart))
+            {
+                context.ReportDiagnostic(Diagnostic.Create(
+                    RestatingRule,
+                    trivia.GetLocation(),
+                    "Comment only restates the following statement"));
             }
         }
 
-        // 2. Single-line `//` comment directly before a statement restating that statement.
-        foreach (var statement in root.DescendantNodes().OfType<StatementSyntax>())
+    }
+
+    /// <summary>
+    /// The statements <paramref name="comment"/> sits directly above, outermost first: the non-block statements whose
+    /// first token carries it as leading trivia. One trivia walk finds both scaffold and restating comments.
+    /// </summary>
+    private static IEnumerable<StatementSyntax> OwningStatements(SyntaxTrivia comment)
+    {
+        var token = comment.Token;
+        if (!token.LeadingTrivia.Contains(comment))
+            yield break;
+
+        var owners = new List<StatementSyntax>();
+        for (var node = token.Parent; node is not null; node = node.Parent)
         {
-            if (statement is BlockSyntax)
-                continue;
+            if (node is StatementSyntax statement)
+            {
+                if (statement.GetFirstToken() != token)
+                    break;
+                if (statement is not BlockSyntax)
+                    owners.Add(statement);
+            }
+            else if (node.GetFirstToken() != token)
+            {
+                break;
+            }
+        }
 
-            var triviaList = statement.GetLeadingTrivia();
-            if (triviaList.Count == 0)
-                continue;
+        for (var i = owners.Count - 1; i >= 0; i--)
+            yield return owners[i];
+    }
 
-            var comment = FindSingleDirectComment(triviaList);
-            if (comment is null || reportedSpans.Contains(comment.Value.SpanStart))
-                continue;
+    private static bool RestatesOwningStatement(SyntaxTrivia comment, string body)
+    {
+        if (DirectiveOrMarker.IsMatch(body) || WordTokenizer.ContainsRouteOrUrl(body))
+            return false;
 
-            var raw = comment.Value.ToString();
-            if (IsDocComment(raw))
-                continue;
-
-            var body = raw.Substring(2).Trim();
-            if (body.Length == 0 || DirectiveOrMarker.IsMatch(body) || WordTokenizer.ContainsRouteOrUrl(body))
+        foreach (var statement in OwningStatements(comment))
+        {
+            if (FindSingleDirectComment(statement.GetLeadingTrivia()) is not { } direct || direct != comment)
                 continue;
 
             if (!IsSectionHeading(statement) && RestatesStatement(body, statement))
-            {
-                if (reportedSpans.Add(comment.Value.SpanStart))
-                {
-                    context.ReportDiagnostic(Diagnostic.Create(
-                        RestatingRule,
-                        comment.Value.GetLocation(),
-                        "Comment only restates the following statement"));
-                }
-            }
+                return true;
         }
+
+        return false;
     }
 
     private static bool IsDocComment(string raw) =>

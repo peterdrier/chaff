@@ -50,6 +50,13 @@ public sealed class DeadOptionalParameterAnalyzer : DiagnosticAnalyzer
         var dynamicNames = new ConcurrentDictionary<string, byte>(StringComparer.Ordinal);
         var disabledText = new ConcurrentBag<string>();
 
+        // Every invocation in the build lands here: reject methods with no defaults first, and check eligibility
+        // (an AllInterfaces scan) once per method, not once per call.
+        var eligibility = new ConcurrentDictionary<IMethodSymbol, bool>(SymbolEqualityComparer.Default);
+        bool IsCandidateTarget(IMethodSymbol target) =>
+            target.Parameters.Any(p => p.HasExplicitDefaultValue)
+            && eligibility.GetOrAdd(target, m => IsEligibleMethod(m, privateOnly));
+
         context.RegisterOperationAction(
             ctx => dynamicNames.TryAdd(((IDynamicMemberReferenceOperation)ctx.Operation).MemberName, 0),
             OperationKind.DynamicMemberReference);
@@ -79,7 +86,7 @@ public sealed class DeadOptionalParameterAnalyzer : DiagnosticAnalyzer
         {
             var invocation = (IInvocationOperation)ctx.Operation;
             var target = NormalizeMethod(invocation.TargetMethod);
-            if (!IsEligibleMethod(target, privateOnly) || !target.Parameters.Any(p => p.HasExplicitDefaultValue))
+            if (!IsCandidateTarget(target))
                 return;
 
             var usage = usageMap.GetOrAdd(target, static m => new MethodUsage(m.Parameters.Length));
@@ -90,7 +97,7 @@ public sealed class DeadOptionalParameterAnalyzer : DiagnosticAnalyzer
         {
             var methodRef = (IMethodReferenceOperation)ctx.Operation;
             var target = NormalizeMethod(methodRef.Method);
-            if (!IsEligibleMethod(target, privateOnly) || !target.Parameters.Any(p => p.HasExplicitDefaultValue))
+            if (!IsCandidateTarget(target))
                 return;
 
             var usage = usageMap.GetOrAdd(target, static m => new MethodUsage(m.Parameters.Length));
