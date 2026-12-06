@@ -10,6 +10,7 @@ public class RewrittenInheritedDocTests
         public interface IRepository
         {
             /// <summary>Loads the entry, reading through the cache.</summary>
+            /// <returns>The cached entry.</returns>
             string Load();
         }
 
@@ -79,6 +80,23 @@ public class RewrittenInheritedDocTests
                 /// <summary>Gets the examples for create operator request.</summary>
                 /// <returns>The examples for create operator request.</returns>
                 public string GetExamples() => "";
+            }
+            """;
+        return Test(source, source).RunAsync();
+    }
+
+    [Fact]
+    public Task WordsFromADifferentBaseElement_DoNotCount()
+    {
+        // "cache" is in the base <summary>, not in a base <remarks>: the remarks would be lost.
+        const string source = Base + """
+            public class Repository : Handler, IRepository
+            {
+                [|/// <summary>Loads the entry.</summary>
+                /// <remarks>Reads through the cache.</remarks>|]
+                public string Load() => "";
+
+                public override void Handle() { }
             }
             """;
         return Test(source, source).RunAsync();

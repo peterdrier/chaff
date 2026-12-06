@@ -19,7 +19,7 @@ public sealed class RewrittenInheritedDocAnalyzer : DiagnosticAnalyzer
         isEnabledByDefault: true,
         helpLinkUri: HelpLinks.For(DiagnosticId),
         description: "An override or interface implementation with a doc comment that has no <inheritdoc>, where the base member is documented. " +
-            "The fix (replace with <inheritdoc />) is offered only when every element of the block restates the declaration or uses only words the base documentation already has, so no information is lost. " +
+            "The fix (replace with <inheritdoc />) is offered only when every element of the block restates the declaration or uses only words the base's matching element already has, so no information is lost. " +
             "Builds that do not load XML docs for referenced assemblies (csc) report against metadata bases without checking them; the IDE and dotnet format check.");
 
     public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; } = ImmutableArray.Create(Rule);

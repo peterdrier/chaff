@@ -17,6 +17,7 @@ internal static class InheritedDocs
     private static readonly Regex Exterior = new(@"^\s*///", Options | RegexOptions.Multiline);
     private static readonly Regex AttributeValue = new(@"\w+\s*=\s*""([^""]*)""", Options);
     private static readonly Regex Tag = new("<[^>]*>", Options);
+    private static readonly Regex NameOrCref = new(@"\b(name|cref)\s*=\s*""([^""]*)""", Options);
     private static readonly Regex MemberWrapper = new(@"^\s*<member\b[^>]*>|</member>\s*$", Options);
 
     /// <summary>The members <paramref name="symbol"/> overrides or implements; empty when it does neither.</summary>
@@ -106,20 +107,25 @@ internal static class InheritedDocs
     }
 
     /// <summary>
-    /// True when replacing <paramref name="block"/> with <c>&lt;inheritdoc /&gt;</c> loses nothing: every element either
-    /// uses only words the base documentation already has, or restates the declaration (SLOP0001), and nothing else
-    /// (a plain comment, a directive, stray text) sits in the block.
+    /// True when replacing <paramref name="block"/> with <c>&lt;inheritdoc /&gt;</c> loses nothing. Each element either
+    /// restates the declaration (SLOP0001), or uses only words the base's matching element has (same tag, same
+    /// name or cref). Nothing else (a plain comment, a directive, stray text) may sit in the block.
     /// </summary>
     public static bool IsCoveredByBase(ISymbol symbol, string block, IReadOnlyList<string?> baseTexts)
     {
-        if (baseTexts.Any(t => t is null))
+        if (baseTexts.Count == 0 || baseTexts.Any(t => t is null))
             return false;
 
-        var baseWords = new HashSet<string>(StringComparer.Ordinal);
+        var baseElements = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
         foreach (var text in baseTexts)
-            AddWords(baseWords, text!);
-        if (baseWords.Count == 0)
-            return false;
+        {
+            foreach (var (key, body) in Elements(text!))
+            {
+                if (!baseElements.TryGetValue(key, out var words))
+                    baseElements[key] = words = new HashSet<string>(StringComparer.Ordinal);
+                AddWords(words, body);
+            }
+        }
 
         var content = Exterior.Replace(block, " ");
         foreach (Match element in PairedElement.Matches(content))
@@ -129,13 +135,18 @@ internal static class InheritedDocs
                 && RedundantDocAnalyzer.IsRedundant(symbol, tag, element.Groups[2].Value, element.Groups[3].Value))
                 continue;
 
-            if (!WordsCovered(element.Value, baseWords))
+            if (!baseElements.TryGetValue(Key(tag, element.Groups[2].Value), out var baseWords))
+                return false;
+
+            var words = new HashSet<string>(StringComparer.Ordinal);
+            AddWords(words, element.Groups[3].Value);
+            if (!words.All(baseWords.Contains))
                 return false;
         }
 
         foreach (Match element in EmptyElement.Matches(PairedElement.Replace(content, " ")))
         {
-            if (!WordsCovered(element.Value, baseWords))
+            if (!baseElements.ContainsKey(Key(element.Groups[1].Value, element.Groups[2].Value)))
                 return false;
         }
 
@@ -143,11 +154,30 @@ internal static class InheritedDocs
         return rest.Trim().Length == 0;
     }
 
-    private static bool WordsCovered(string element, HashSet<string> baseWords)
+    private static IEnumerable<(string Key, string Body)> Elements(string text)
     {
-        var words = new HashSet<string>(StringComparer.Ordinal);
-        AddWords(words, element);
-        return words.All(baseWords.Contains);
+        var content = Exterior.Replace(text, " ");
+        foreach (Match element in PairedElement.Matches(content))
+            yield return (Key(element.Groups[1].Value, element.Groups[2].Value), element.Groups[3].Value);
+        foreach (Match element in EmptyElement.Matches(PairedElement.Replace(content, " ")))
+            yield return (Key(element.Groups[1].Value, element.Groups[2].Value), "");
+    }
+
+    /// <summary>`param:id`, `exception:InvalidOperationException`, `summary`: crefs reduced to their last name, so source and metadata agree.</summary>
+    private static string Key(string tag, string attributes)
+    {
+        var name = NameOrCref.Match(attributes);
+        if (!name.Success)
+            return tag;
+
+        var value = name.Groups[2].Value.Trim();
+        if (value.Length > 2 && value[1] == ':')
+            value = value.Substring(2);
+        var cut = value.IndexOfAny(new[] { '(', '{', '<', '`' });
+        if (cut >= 0)
+            value = value.Substring(0, cut);
+        var dot = value.LastIndexOf('.');
+        return tag + ":" + (dot >= 0 ? value.Substring(dot + 1) : value);
     }
 
     private static void AddWords(HashSet<string> target, string text)
