@@ -86,6 +86,29 @@ public class NameLengthTests
         """).RunAsync();
 
     [Fact]
+    public Task AndBetweenNouns_AndSutSegment_AreNotCounted() => Test(
+        Stubs + """
+        public class CouponFieldCreator
+        {
+            public void GetDateAndTimeOfPrint() { }
+            public void GetRetailChannelAndSalesPointId() { }
+            public void CreateRangerAndRoverCoupons() { }
+            public void [|LogAndVeto|]() { }
+            public void [|UpdatePropertyAndMarkModified|]() { }
+            public void [|SaveChangesAndGetSummaryAsync|]() { }
+
+            [Fact]
+            public void GetByChannelAsync_ShouldReturnEmptyCollection_WhenNoDataExists() { }
+
+            [Fact]
+            public void IsPaymentMethodValidForRetailChannelAsync_ShouldReturnFalse_WhenNoDataExists() { }
+
+            [Fact]
+            public void [|Load_ShouldReturnTheEmptyCollectionOfOrders_WhenTheCustomerHasNoOrders|]() { }
+        }
+        """).RunAsync();
+
+    [Fact]
     public Task EditorConfigOverridesWordLimits()
     {
         var test = new CSharpCodeFixTest<NameLengthAnalyzer, EmptyCodeFixProvider, DefaultVerifier>
@@ -103,7 +126,10 @@ public class NameLengthTests
                     public void One_TwoThree_Four() { }
 
                     [Fact]
-                    public void [|One_TwoThree_FourFive|]() { }
+                    public void One_TwoThree_FourFive() { }
+
+                    [Fact]
+                    public void [|One_TwoThree_FourFiveSix|]() { }
                 }
                 """,
         };

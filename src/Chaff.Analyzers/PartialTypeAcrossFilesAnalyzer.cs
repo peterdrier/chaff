@@ -21,7 +21,7 @@ public sealed class PartialTypeAcrossFilesAnalyzer : DiagnosticAnalyzer
         category: "Chaff.Structure",
         defaultSeverity: DiagnosticSeverity.Info,
         isEnabledByDefault: true,
-        description: "partial exists for generated code; splitting a hand-written type across multiple files hides a large class instead of factoring out responsibilities.");
+        description: "partial exists for generated code; splitting a hand-written type across multiple files hides a large class instead of factoring out responsibilities. Types whose every part declares only nested types (key containers) are exempt.");
 
     public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; } = ImmutableArray.Create(Rule);
 
@@ -48,6 +48,12 @@ public sealed class PartialTypeAcrossFilesAnalyzer : DiagnosticAnalyzer
             .ToList();
 
         if (trees.Count < 2)
+            return;
+
+        // A static key container (`partial class Keys { public static class Aws { ... } }` per file) only groups
+        // nested types; it hides no large class.
+        if (type.DeclaringSyntaxReferences.All(r => r.GetSyntax(context.CancellationToken) is TypeDeclarationSyntax declaration
+            && declaration.Members.All(m => m is BaseTypeDeclarationSyntax or DelegateDeclarationSyntax)))
             return;
 
         var extraTrees = trees.Skip(1).ToImmutableHashSet();
