@@ -25,3 +25,13 @@ SLOP0008 | Chaff.Structure | Info | Hand-written partial type is split across mu
 SLOP0009 | Chaff.Design | Info | Dead speculative optional parameter
 SLOP0010 | Chaff.Messages | Info | Failure message joins multiple causes with 'or'
 SLOP0011 | Chaff.Nullability | Info | Redundant null-coalescing or conditional access
+
+## Release 0.3.0
+
+### New Rules
+
+Rule ID | Category | Severity | Notes
+--------|----------|----------|-------
+SLOP0012 | Chaff.Comments | Info | Arrange/Act/Assert scaffold comment (split from SLOP0006)
+SLOP0013 | Chaff.Comments | Disabled | #region directive (split from SLOP0006; off by default)
+SLOP0014 | Chaff.Logging | Disabled | Catch block only logs the exception and rethrows it (off by default)
