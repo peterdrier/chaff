@@ -149,6 +149,71 @@ public class TestBranchDispatchTests
         return test.RunAsync();
     }
 
+    [Fact]
+    public Task FixtureBuildingSwitchExpressions_AreKept()
+    {
+        var test = Test(Stubs + """
+            public class ArgumentsAttribute : Attribute { public ArgumentsAttribute(params object[] args) { } }
+            public class MethodDataSourceAttribute : Attribute { public MethodDataSourceAttribute(string name) { } }
+            public static class Assert { public static void Equal<T>(T expected, T actual) { } }
+            public record Options(string Name) { public int Retries { get; init; } }
+            public class Builder
+            {
+                public Builder WithName(string name) => this;
+                public Options Build() => new("x");
+            }
+            public static class Fixtures { public static Options Default = new("d"); }
+
+            public class FixtureTests
+            {
+                private readonly Options _baseline = new("b");
+
+                [Theory]
+                public void Configure_AppliesOptions(int kind)
+                {
+                    Options options = kind switch
+                    {
+                        1 => new Options("one") { Retries = 3 },
+                        2 => new("two") { Retries = 1 },
+                        3 => _baseline with { Retries = 5 },
+                        4 => Fixtures.Default,
+                        5 => (Options)new Builder().WithName("five").Build(),
+                        6 => kind > 5 ? _baseline : Fixtures.Default,
+                        _ => throw new ArgumentOutOfRangeException(nameof(kind)),
+                    };
+                    var shape = kind switch { 1 => (object)new { Name = "a" }, _ => new { Name = "b" } };
+                }
+
+                // TUnit's parameterized attributes are recognized, and plain values still get the lookup advice.
+                [Arguments(1)]
+                public void TUnitLookup(int code)
+                {
+                    var label = code {|#0:switch|} { 1 => "one", _ => "other" };
+                }
+
+                [MethodDataSource("Rows")]
+                public void TUnitDispatch(string action)
+                {
+                    var builder = new Builder();
+                    var options = action {|#1:switch|} { "build" => builder.Build(), _ => Fixtures.Default };
+                }
+
+                // Construction inside an assertion is still the expected value.
+                [Theory]
+                public void Expected(int kind)
+                {
+                    Assert.Equal(kind {|#2:switch|} { 1 => new Options("one") { Retries = 1 }, _ => _baseline }, _baseline);
+                }
+            }
+
+            namespace System.Runtime.CompilerServices { internal static class IsExternalInit { } }
+            """);
+        test.ExpectedDiagnostics.Add(Expected(0, "TUnitLookup", "code", "the switch only looks up a value: put the value in the data row instead"));
+        test.ExpectedDiagnostics.Add(Expected(1, "TUnitDispatch", "action", "split distinct scenarios into separate tests, or pass the action itself as MemberData when one rule is proven across several calls"));
+        test.ExpectedDiagnostics.Add(Expected(2, "Expected", "kind", "the expected value is computed by a switch: add an expected-value column to the data row instead"));
+        return test.RunAsync();
+    }
+
     private static DiagnosticResult Expected(int location, string method, string parameter, string advice) =>
         new DiagnosticResult(TestBranchDispatchAnalyzer.DiagnosticId, Microsoft.CodeAnalysis.DiagnosticSeverity.Info)
             .WithLocation(location)

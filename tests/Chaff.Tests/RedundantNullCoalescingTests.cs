@@ -243,8 +243,12 @@ public class RedundantNullCoalescingTests
                     (tupled, _) = pair;
                     r += tupled?.Text;
 
-                    if (o is var anything && anything is Box)
+                    if (o is var anything)
                         r += anything?.ToString();
+
+                    // `is Box` is a real guard, whatever declared the local.
+                    if (o is var boxed && boxed is Box)
+                        r += boxed[|?|].ToString();
 
                     var fresh = new Box();
                     r += fresh[|?|].Text;
@@ -430,6 +434,314 @@ public class RedundantNullCoalescingTests
                 // Fixing the first '?.' would make Category non-null by flow and flag the second on the next pass.
                 // Category is unchecked, so neither is reported.
                 public string Describe(Entry e) => (e.Category?.Name ?? "") + (e.Category?.Slug ?? "");
+            }
+            """;
+        return Test(source).RunAsync();
+    }
+
+    [Fact]
+    public Task DominatingLanguageGuards_AreReported()
+    {
+        const string source = """
+            #nullable enable
+            using System;
+
+            public class Node
+            {
+                public Node? Next { get; set; }
+                public string Name { get; set; } = "";
+            }
+
+            public class Service
+            {
+                private Node? _head;
+
+                public string Work(Node? a, Node? b, Node? c, Node? d, Node? e, Node? f, object o)
+                {
+                    var r = "";
+                    if (a is not null && a[|?|].Name == "x")
+                        r += "a";
+                    r += b != null ? b[|?|].Name : "";
+
+                    if (c == null)
+                        throw new ArgumentNullException(nameof(c));
+                    r += c[|?|].Name;
+
+                    _ = d ?? throw new ArgumentNullException(nameof(d));
+                    r += d[|?|].Name;
+
+                    e ??= new Node();
+                    r += e[|?|].Name;
+
+                    if (f is { Next: not null })
+                        r += f.Next[|?|].Name;
+
+                    if (o is Node { Next: { } next })
+                        r += next[|?|].Name;
+
+                    if (_head != null)
+                        r += _head[|?|].Name;
+
+                    var node = _head;
+                    while (node != null)
+                    {
+                        r += node[|?|].Name;
+                        node = node.Next;
+                    }
+
+                    return r;
+                }
+            }
+            """;
+        return Test(source).RunAsync();
+    }
+
+    [Fact]
+    public Task NullForgivingOperator_IsNotProof()
+    {
+        // Newtonsoft.Json CollectionWrapper: `x!` forces NotNull flow state without checking anything.
+        const string source = """
+            #nullable enable
+            using System.Collections;
+            using System.Collections.Generic;
+
+            public class CollectionWrapper
+            {
+                private readonly ICollection<object>? _genericCollection;
+                private readonly IList? _list;
+
+                public CollectionWrapper(IList list) => _list = list;
+
+                public IEnumerator GetEnumerator() => ((IEnumerable)_genericCollection! ?? _list!).GetEnumerator();
+
+                public object UnderlyingCollection => (object)_genericCollection! ?? _list!;
+
+                public string Local(string? maybe)
+                {
+                    var forgiven = maybe!;
+                    return forgiven ?? "fallback";
+                }
+            }
+            """;
+        return Test(source).RunAsync();
+    }
+
+    [Fact]
+    public Task DoesNotReturnIfInSiblingArguments_IsNotProof()
+    {
+        // Quartz.NET canary checks: Roslyn narrows `pause` in later arguments of the same call, but every argument is
+        // evaluated before Expect runs, so the message is built while `pause` may still be null.
+        const string source = """
+            #nullable enable
+            using System;
+            using System.Diagnostics.CodeAnalysis;
+
+            public class Key { public string Name { get; set; } = ""; public string Group { get; set; } = ""; }
+            public class Pause { public string? Reason { get; set; } }
+            public class Event { public Key? TriggerKey { get; set; } }
+
+            public class Check
+            {
+                public void Run(Pause? pause, object? rescheduled, Event first)
+                {
+                    Expect(pause is { Reason: "canary pause" }, $"the pause recorded {pause?.Reason}.");
+                    Expect(rescheduled is string, $"the trigger is {rescheduled?.GetType().Name}.");
+                    Expect(first.TriggerKey is { } key && key.Name == "t", $"the event is about '{first.TriggerKey?.Group}.{first.TriggerKey?.Name}'.");
+
+                    // After the call too: a postcondition attribute is not a C# guard.
+                    Expect(pause != null, "pause");
+                    Console.WriteLine(pause?.Reason);
+                }
+
+                private static void Expect([DoesNotReturnIf(false)] bool condition, string message)
+                {
+                    if (!condition)
+                        throw new InvalidOperationException(message);
+                }
+            }
+            """;
+        return Test(source).RunAsync();
+    }
+
+    [Fact]
+    public Task ConditionalAssertions_AreNotProof()
+    {
+        // Shouldly DynamicPropertyFailure: Debug.Assert is compiled out of Release builds.
+        const string source = """
+            #nullable enable
+            using System.Diagnostics;
+
+            public class DynamicPropertyFailure
+            {
+                public string Format(object? propertyName, string? subject)
+                {
+                    Debug.Assert(propertyName is not null);
+                    Debug.Assert(subject != null);
+                    return string.Format("{0} {1}", propertyName?.ToString()?.Trim(), subject ?? "");
+                }
+            }
+            """;
+        return Test(source).RunAsync();
+    }
+
+    [Fact]
+    public Task NonThrowingNotNullAssertions_AreNotProof()
+    {
+        // Quartz.NET under an AssertionScope: `Should().NotBeNull()` records the failure and returns.
+        const string source = """
+            #nullable enable
+            using System;
+            using System.Diagnostics.CodeAnalysis;
+
+            public static class AssertionExtensions
+            {
+                public static void ShouldNotBeNull([NotNull] this object? value) { }
+            }
+
+            public class ClusterObserverTest
+            {
+                public string? Check(Exception? refusal)
+                {
+                    refusal.ShouldNotBeNull();
+                    return refusal?.Message;
+                }
+            }
+            """;
+        return Test(source).RunAsync();
+    }
+
+    [Fact]
+    public Task MemberGuards_AreInvalidatedByInterveningEffects()
+    {
+        // Newtonsoft.Json: `reader.Value` changes on every Read(), whatever was checked (or forgiven) before it.
+        const string source = """
+            #nullable enable
+            using System;
+            using System.Threading.Tasks;
+
+            public class Reader
+            {
+                public object? Value { get; private set; }
+                public bool Read() => true;
+            }
+
+            public class Service
+            {
+                private string? _name;
+
+                public async Task<string?> Work(Reader reader, Reader other, Task pending)
+                {
+                    string? r = null;
+                    if (string.Equals(reader.Value!.ToString(), "$id"))
+                    {
+                        reader.Read();
+                        r = reader.Value?.ToString();
+                    }
+
+                    if (reader.Value != null)
+                    {
+                        reader.Read();
+                        r += reader.Value?.ToString();
+                    }
+
+                    if (_name != null)
+                    {
+                        await pending;
+                        r += _name?.Trim();
+                    }
+
+                    if (other.Value != null)
+                    {
+                        other = reader;
+                        r += other.Value?.ToString();
+                    }
+
+                    if (_name != null)
+                    {
+                        Func<string?> later = () => _name?.Trim();
+                        r += later();
+                    }
+
+                    if (_name == null)
+                        return r;
+                    var i = 0;
+                    while (i < 2)
+                    {
+                        r += _name?.Trim();
+                        _name = null;
+                    }
+
+                    return r;
+                }
+
+                public string? Captured(string? text)
+                {
+                    Action reset = () => text = null;
+                    if (text != null)
+                    {
+                        reset();
+                        return text?.Trim();
+                    }
+
+                    return null;
+                }
+            }
+            """;
+        return Test(source).RunAsync();
+    }
+
+    [Fact]
+    public Task EarlyExitIf_WithMutatingSurvivingBranch_AndRefAliasedLocal_AreNotTrusted()
+    {
+        const string source = """
+            #nullable enable
+            public class Service
+            {
+                private string? _name;
+
+                public string? SurvivingElseWritesLocal()
+                {
+                    string? x = "ok";
+                    if (x == null)
+                        return null;
+                    else
+                        x = null!;
+                    return x?.Trim();
+                }
+
+                public string? SurvivingThenWritesLocal()
+                {
+                    string? x = "ok";
+                    if (x != null)
+                        x = null!;
+                    else
+                        return null;
+                    return x?.Trim();
+                }
+
+                public string? SurvivingElseMutatesProperty()
+                {
+                    if (_name == null)
+                        return null;
+                    else
+                        Reset();
+                    return _name?.Trim();
+                }
+
+                public string? RefAliasMutatesGuardedLocal()
+                {
+                    string? x = "ok";
+                    ref string? alias = ref x;
+                    if (x != null)
+                    {
+                        alias = null;
+                        return x?.Trim();
+                    }
+
+                    return null;
+                }
+
+                private void Reset() => _name = null;
             }
             """;
         return Test(source).RunAsync();

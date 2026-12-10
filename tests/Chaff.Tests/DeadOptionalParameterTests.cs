@@ -63,6 +63,7 @@ public class DeadOptionalParameterTests
                     UsedBothWays("b", true);
                     PublicMethod(1);
                     WithToken("a", ct);
+                    WithNullableToken("a", ct);
                     WithCaller("a");
                     NamedOmitEarlier(b: 2);
                     NamedOmitEarlier(1, 3);
@@ -72,6 +73,7 @@ public class DeadOptionalParameterTests
                 private void UsedBothWays(string s, bool flag = false) { }
                 public void PublicMethod(int x = 1) { }
                 private void WithToken(string s, CancellationToken ct = default) { }
+                private void WithNullableToken(string s, CancellationToken? ct = null) { }
                 private void WithCaller(string s, [CallerMemberName] string caller = "") { }
                 private void NamedOmitEarlier(int a = 0, int b = 0) { }
                 internal override void Overridable(int x = 1) { }
@@ -110,6 +112,13 @@ public class DeadOptionalParameterTests
             {
                 internal void Load(int a, int b = 0) { }
             }
+        }
+
+        file class Local
+        {
+            public void Run() => Load(1, 2);
+
+            internal void Load(int a, int [|b|] = 0) { }
         }
         """).RunAsync();
 

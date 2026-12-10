@@ -22,7 +22,7 @@ public sealed class DeadOptionalParameterAnalyzer : DiagnosticAnalyzer
         defaultSeverity: DiagnosticSeverity.Info,
         isEnabledByDefault: true,
         helpLinkUri: HelpLinks.For(DiagnosticId),
-        description: "An optional parameter on a private or internal method whose default is never omitted or that is never passed any value other than its default. When the assembly declares InternalsVisibleTo, only private methods (and members of private nested types) are analyzed, because friend-assembly call sites are invisible.",
+        description: "An optional parameter on a private or internal method whose default is never omitted or that is never passed any value other than its default. When the assembly declares InternalsVisibleTo, only private methods (and members of private or file-local types) are analyzed, because friend-assembly call sites are invisible.",
         customTags: new[] { WellKnownDiagnosticTags.CompilationEnd });
 
     public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; } = ImmutableArray.Create(Rule);
@@ -200,7 +200,7 @@ public sealed class DeadOptionalParameterAnalyzer : DiagnosticAnalyzer
         return true;
     }
 
-    /// <summary>True when no other assembly can name the method: it is private, or sits inside a private nested type.</summary>
+    /// <summary>True when no other assembly can name the method: it is private, or sits inside a private or file-local type.</summary>
     private static bool IsPrivateToAssembly(IMethodSymbol method)
     {
         if (method.DeclaredAccessibility == Accessibility.Private)
@@ -208,7 +208,7 @@ public sealed class DeadOptionalParameterAnalyzer : DiagnosticAnalyzer
 
         for (var type = method.ContainingType; type is not null; type = type.ContainingType)
         {
-            if (type.DeclaredAccessibility == Accessibility.Private)
+            if (type.DeclaredAccessibility == Accessibility.Private || type.IsFileLocal)
                 return true;
         }
 
@@ -220,7 +220,11 @@ public sealed class DeadOptionalParameterAnalyzer : DiagnosticAnalyzer
         if (!parameter.HasExplicitDefaultValue || parameter.IsParams)
             return false;
 
-        if (cancellationTokenType is not null && SymbolEqualityComparer.Default.Equals(parameter.Type, cancellationTokenType))
+        // CancellationToken and CancellationToken? defaults are the convention for an optional token, not speculation.
+        var type = parameter.Type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable
+            ? nullable.TypeArguments[0]
+            : parameter.Type;
+        if (cancellationTokenType is not null && SymbolEqualityComparer.Default.Equals(type, cancellationTokenType))
             return false;
 
         foreach (var attr in parameter.GetAttributes())
