@@ -75,7 +75,8 @@ public sealed class RedundantDocAnalyzer : DiagnosticAnalyzer
             var redundantElements = DocComments.Parse(block, declaration)
                 .SelectMany(comment => comment.Doc.Content.OfType<XmlElementSyntax>()
                     .Select(element => (Element: element, comment.Offset)))
-                .Where(item => !item.Element.ContainsDiagnostics && item.Element.StartTag.Name.Prefix is null)
+                // Without Diagnose mode an unclosed element carries no diagnostics, only a missing end tag.
+                .Where(item => !item.Element.ContainsDiagnostics && !item.Element.EndTag.IsMissing && item.Element.StartTag.Name.Prefix is null)
                 .Where(item =>
                 {
                     var (element, offset) = item;

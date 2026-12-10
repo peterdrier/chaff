@@ -1,0 +1,250 @@
+<#
+.SYNOPSIS
+Packs Chaff and proves the .nupkg works in a fresh consumer solution.
+
+.DESCRIPTION
+Builds a two-project consumer that references the packed Chaff package (not the projects) with the SDK
+that `dotnet --version` resolves in the repo root, then checks that:
+- every rule reports from the installed package, with SLOP0013 and SLOP0014 opted in through .editorconfig;
+- generated files stay quiet;
+- no analyzer throws (AD0001) or fails to load (CS8032, CS8033, CS9057);
+- `dotnet format analyzers` loads the package's code fix and rewrites the eligible SLOP0002 summary to
+  `/// <inheritdoc />`, and the consumer still builds.
+
+Runs on Windows PowerShell 5.1 and PowerShell 7.
+
+.EXAMPLE
+./scripts/verify-package.ps1 -TargetFramework net8.0
+#>
+param(
+    [string] $TargetFramework = 'net10.0',
+
+    # Leave the temporary consumer, feed and package folder in place for inspection.
+    [switch] $KeepWorkDirectory
+)
+
+$ErrorActionPreference = 'Stop'
+
+$repo = Split-Path -Parent $PSScriptRoot
+$version = ([xml] (Get-Content -Raw -LiteralPath (Join-Path $repo 'Directory.Build.props'))).SelectSingleNode('//Version').InnerText
+
+function Invoke-Dotnet {
+    $output = & dotnet @args
+    $exitCode = $LASTEXITCODE
+    $output | ForEach-Object { Write-Host $_ }
+    if ($exitCode -ne 0) {
+        throw "dotnet $args failed with exit code $exitCode."
+    }
+    return $output
+}
+
+function Assert-True([bool] $condition, [string] $message) {
+    if (-not $condition) {
+        throw "Package verification failed: $message"
+    }
+}
+
+function Write-Utf8([string] $path, [string] $text) {
+    [IO.File]::WriteAllText($path, $text)
+}
+
+function Read-Sarif([string] $path) {
+    $log = Get-Content -Raw -LiteralPath $path | ConvertFrom-Json
+    foreach ($result in $log.runs[0].results) {
+        $file = ''
+        if ($result.PSObject.Properties['locations'] -and $result.locations) {
+            $file = [IO.Path]::GetFileName(([Uri] $result.locations[0].physicalLocation.artifactLocation.uri).LocalPath)
+        }
+        [pscustomobject] @{ Id = $result.ruleId; File = $file }
+    }
+}
+
+function Build-Consumer([string] $consumer) {
+    # ReportAnalyzer's per-assembly timings only reach detailed verbosity, so they go to a file log.
+    $log = Join-Path $consumer 'build.log'
+    Invoke-Dotnet build (Join-Path $consumer 'App/App.csproj') '-nologo' '-tl:off' '-p:ReportAnalyzer=true' '-fl' "-flp:logfile=$log;verbosity=detailed" | Out-Null
+    $output = Get-Content -LiteralPath $log
+    $broken = @($output | Where-Object { $_ -match '\b(AD0001|CS8032|CS8033|CS9057)\b' })
+    Assert-True ($broken.Count -eq 0) "analyzers threw or failed to load:`n$($broken -join "`n")"
+    Assert-True (@($output | Where-Object { $_ -match "Chaff\.Analyzers, Version=$([regex]::Escape($version))" }).Count -gt 0) `
+        "the ReportAnalyzer summary does not list Chaff.Analyzers $version."
+
+    $results = @(Read-Sarif (Join-Path $consumer 'App/App.sarif')) + @(Read-Sarif (Join-Path $consumer 'Abstractions/Abstractions.sarif'))
+    Assert-True (@($results | Where-Object { $_.Id -eq 'AD0001' }).Count -eq 0) 'the SARIF log has AD0001.'
+    return @($results | Where-Object { $_.Id -like 'SLOP*' })
+}
+
+Push-Location $repo
+try {
+    $sdk = "$(& dotnet --version)".Trim()
+}
+finally {
+    Pop-Location
+}
+
+$work = Join-Path ([IO.Path]::GetTempPath()) ('chaff-e2e-' + [Guid]::NewGuid().ToString('N').Substring(0, 12))
+$feed = Join-Path $work 'feed'
+$packages = Join-Path $work 'packages'
+$consumer = Join-Path $work 'consumer'
+New-Item -ItemType Directory -Path $work, $feed, $packages, $consumer,
+    (Join-Path $consumer 'Abstractions'), (Join-Path $consumer 'App') | Out-Null
+Write-Host "Verifying Chaff $version with SDK $sdk targeting $TargetFramework in $work"
+
+try {
+    Invoke-Dotnet pack (Join-Path $repo 'src/Chaff.CodeFixes/Chaff.CodeFixes.csproj') '-c' 'Release' '-o' $feed '-nologo' '-tl:off' | Out-Null
+    $nupkg = Join-Path $feed "Chaff.$version.nupkg"
+    Assert-True (Test-Path -LiteralPath $nupkg) "dotnet pack did not produce $nupkg."
+
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $zip = [IO.Compression.ZipFile]::OpenRead($nupkg)
+    try {
+        $entries = @($zip.Entries | ForEach-Object { $_.FullName })
+    }
+    finally {
+        $zip.Dispose()
+    }
+    foreach ($assembly in 'Chaff.Analyzers.dll', 'Chaff.CodeFixes.dll') {
+        Assert-True ($entries -contains "analyzers/dotnet/cs/$assembly") "the package has no analyzers/dotnet/cs/$assembly."
+    }
+    Assert-True (@($entries | Where-Object { $_ -like 'lib/*' }).Count -eq 0) 'the package ships a lib/ folder.'
+
+    # The consumer pins the same SDK, restores Chaff only from the local feed, and uses its own package folder,
+    # so a same-version package from nuget.org or an earlier run cannot stand in for this build.
+    Write-Utf8 (Join-Path $consumer 'global.json') "{ `"sdk`": { `"version`": `"$sdk`", `"rollForward`": `"disable`" } }"
+    Write-Utf8 (Join-Path $consumer 'nuget.config') @"
+<?xml version="1.0" encoding="utf-8"?>
+<configuration>
+  <config>
+    <add key="globalPackagesFolder" value="$packages" />
+  </config>
+  <packageSources>
+    <clear />
+    <add key="local" value="$feed" />
+    <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
+  </packageSources>
+  <packageSourceMapping>
+    <packageSource key="local">
+      <package pattern="Chaff" />
+    </packageSource>
+    <packageSource key="nuget.org">
+      <package pattern="*" />
+    </packageSource>
+  </packageSourceMapping>
+</configuration>
+"@
+    Write-Utf8 (Join-Path $consumer 'Directory.Packages.props') '<Project />'
+    Write-Utf8 (Join-Path $consumer 'Directory.Build.props') (@'
+<Project>
+  <PropertyGroup>
+    <TargetFramework>{TFM}</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ErrorLog>$(MSBuildProjectDirectory)/$(MSBuildProjectName).sarif,version=2.1</ErrorLog>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Chaff" Version="{VERSION}" PrivateAssets="all" />
+  </ItemGroup>
+</Project>
+'@.Replace('{TFM}', $TargetFramework).Replace('{VERSION}', $version))
+    Copy-Item -LiteralPath (Join-Path $repo 'tests/Chaff.Dogfood/.editorconfig') -Destination $consumer
+
+    # Abstractions parses doc comments (GenerateDocumentationFile); App leaves `///` as plain comments.
+    Write-Utf8 (Join-Path $consumer 'Abstractions/Abstractions.csproj') @'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+  </PropertyGroup>
+</Project>
+'@
+    Write-Utf8 (Join-Path $consumer 'Abstractions/Contracts.cs') @'
+namespace Consumer.Abstractions;
+
+public interface IAuditSink
+{
+    /// <summary>Gets the name.</summary>
+    string Name { get; }
+}
+'@
+
+    Write-Utf8 (Join-Path $consumer 'App/App.csproj') @'
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="../Abstractions/Abstractions.csproj" />
+  </ItemGroup>
+</Project>
+'@
+    Copy-Item -Path (Join-Path $repo 'tests/Chaff.Dogfood/*.cs') -Destination (Join-Path $consumer 'App')
+    Write-Utf8 (Join-Path $consumer 'App/Legacy.cs') @'
+#nullable disable
+namespace Consumer;
+
+public sealed class Legacy
+{
+    /// <summary>Gets the title.</summary>
+    public string Title { get; set; }
+
+    public string Label(string value) => $"{value ?? ""}";
+}
+'@
+    $generatedBody = @'
+#nullable enable
+namespace Consumer;
+
+public sealed class {NAME}
+{
+    /// <summary>Gets the name.</summary>
+    public string Name { get; set; } = "";
+
+    public string Render(string? value) => $"{value ?? ""}";
+
+    public void ValidateAndSave()
+    {
+        // Arrange
+        Name = "ready";
+    }
+
+    #region Members
+    public void Fail() => throw new System.InvalidOperationException("The token is invalid or expired.");
+    #endregion
+
+    public void Call() => Optional("explicit");
+
+    private void Optional(string value = "unused") => Name = value;
+}
+'@
+    Write-Utf8 (Join-Path $consumer 'App/Client.g.cs') $generatedBody.Replace('{NAME}', 'GeneratedClient')
+    Write-Utf8 (Join-Path $consumer 'App/AutoGenerated.cs') ("// <auto-generated />`n" + $generatedBody.Replace('{NAME}', 'HeaderGeneratedClient'))
+
+    $reported = @(Build-Consumer $consumer)
+    $restored = Join-Path $packages "chaff/$version/analyzers/dotnet/cs/Chaff.Analyzers.dll"
+    Assert-True (Test-Path -LiteralPath $restored) "Chaff $version was not restored into the isolated package folder."
+
+    $expected = @(
+        'SLOP0001 Contracts.cs', 'SLOP0001 Legacy.cs', 'SLOP0008 Partial.Other.cs') +
+        @(1..14 | Where-Object { $_ -ne 8 } | ForEach-Object { 'SLOP{0:D4} PositiveExamples.cs' -f $_ })
+    $actual = @($reported | ForEach-Object { "$($_.Id) $($_.File)" } | Sort-Object -Unique)
+    $missing = @($expected | Where-Object { $actual -notcontains $_ })
+    Assert-True ($missing.Count -eq 0) "expected diagnostics did not fire: $($missing -join ', ')"
+    $stray = @($reported | Where-Object { @('PositiveExamples.cs', 'Partial.Other.cs', 'Legacy.cs', 'Contracts.cs') -notcontains $_.File })
+    Assert-True ($stray.Count -eq 0) "diagnostics fired in quiet or generated files: $(($stray | ForEach-Object { "$($_.Id) $($_.File)" }) -join ', ')"
+
+    $positive = Join-Path $consumer 'App/PositiveExamples.cs'
+    $expectedPositive = [regex]::Replace([IO.File]::ReadAllText($positive),
+        '/// <summary>Writes progress to the audit stream\.</summary>(\r?\n\s*public override void Run\(\))', '/// <inheritdoc />$1')
+
+    Invoke-Dotnet format analyzers (Join-Path $consumer 'App/App.csproj') '--diagnostics' 'SLOP0002' '--severity' 'info' | Out-Null
+    Assert-True ([IO.File]::ReadAllText($positive) -ceq $expectedPositive) 'dotnet format did not rewrite only the eligible SLOP0002 summary in PositiveExamples.cs.'
+
+    $afterFormat = @(Build-Consumer $consumer)
+    Assert-True (@($afterFormat | Where-Object { $_.Id -eq 'SLOP0002' }).Count -eq 0) 'SLOP0002 still reports after dotnet format.'
+
+    Write-Host "Chaff $version package verified with SDK $sdk on $TargetFramework."
+}
+finally {
+    if ($KeepWorkDirectory) {
+        Write-Host "Kept $work"
+    }
+    else {
+        Remove-Item -LiteralPath $work -Recurse -Force
+    }
+}
