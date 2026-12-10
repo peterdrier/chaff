@@ -78,12 +78,17 @@ internal static class SarifReader
         if (!ruleId.StartsWith("SLOP", StringComparison.Ordinal))
             return;
 
+        var suppressed = item.TryGetProperty("suppressions", out var suppressions) && suppressions.GetArrayLength() > 0;
+
         // Multi-targeted projects and linked files compile the same line more than once: keep one finding, list every compilation.
+        // Merge suppression state order-independently: if any compilation reports it unsuppressed, count it as unsuppressed.
         var key = string.Join('|', ruleId, filePath, line, column, message);
         if (findings.TryGetValue(key, out var existing))
         {
             if (!existing.Projects.Contains(compilation))
                 existing.Projects.Add(compilation);
+            if (!suppressed)
+                existing.Suppressed = false;
             return;
         }
 
@@ -98,7 +103,7 @@ internal static class SarifReader
             FilePath = filePath ?? "",
             Line = line,
             Column = column,
-            Suppressed = item.TryGetProperty("suppressions", out var suppressions) && suppressions.GetArrayLength() > 0,
+            Suppressed = suppressed,
         };
     }
 

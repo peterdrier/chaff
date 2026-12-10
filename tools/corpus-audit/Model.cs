@@ -52,7 +52,7 @@ internal sealed class Finding
     public required string FilePath { get; init; }
     public int Line { get; init; }
     public int Column { get; init; }
-    public bool Suppressed { get; init; }
+    public bool Suppressed { get; set; }
     public int ContextStartLine { get; set; }
     public string[] ContextLines { get; set; } = [];
 }
