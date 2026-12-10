@@ -15,13 +15,14 @@ public sealed class LogAndRethrowAnalyzer : DiagnosticAnalyzer
     private static readonly DiagnosticDescriptor Rule = new(
         DiagnosticId,
         title: "Catch block only logs the exception and rethrows it",
-        messageFormat: "This catch only logs '{0}' with a fixed message and rethrows it; whoever finally handles it logs it again",
+        messageFormat: "This catch only logs '{0}' and rethrows it, adding no runtime context; whoever finally handles it logs it again",
         category: "Chaff.Logging",
         defaultSeverity: DiagnosticSeverity.Info,
         // Off by default: a log-and-rethrow is sometimes kept on purpose, for a breakpoint or a stack trace at this level.
         isEnabledByDefault: false,
         helpLinkUri: HelpLinks.For(DiagnosticId),
-        description: "A catch block whose whole body is ILogger.Log*(caughtException, \"constant\") followed by a bare 'throw;'. " +
+        description: "A catch block whose whole body is ILogger.Log*(caughtException, message, args...) followed by a bare 'throw;', " +
+            "where the message is a constant or the exception's own Message and every structured argument is a compile-time constant (nameof, literals). " +
             "The exception is logged twice and the message adds nothing. Disabled by default; there is no fix.");
 
     private static readonly ImmutableHashSet<string> LogMethods = ImmutableHashSet.Create(
@@ -46,7 +47,7 @@ public sealed class LogAndRethrowAnalyzer : DiagnosticAnalyzer
     {
         var catchClause = (CatchClauseSyntax)context.Node;
 
-        // Syntax first: exactly `Log*(ex, "constant"); throw;` with ex the caught variable.
+        // Syntax first: exactly `Log*(ex, message, constants...); throw;` with ex the caught variable.
         if (catchClause.Declaration?.Identifier is not { } caught || caught.ValueText.Length == 0)
             return;
 
@@ -59,15 +60,29 @@ public sealed class LogAndRethrowAnalyzer : DiagnosticAnalyzer
             return;
 
         var arguments = invocation.ArgumentList.Arguments;
-        if (arguments.Count != 2
+        if (arguments.Count < 2
             || arguments[0].Expression is not IdentifierNameSyntax exceptionArgument
             || exceptionArgument.Identifier.ValueText != caught.ValueText)
             return;
 
+        // The message is a constant, or the caught exception's own Message, which the logged exception already carries.
         var model = context.SemanticModel;
-        var message = model.GetConstantValue(arguments[1].Expression, context.CancellationToken);
-        if (!message.HasValue || message.Value is not string)
+        var messageArgument = arguments[1].Expression;
+        var isOwnMessage = messageArgument is MemberAccessExpressionSyntax
+        {
+            Expression: IdentifierNameSyntax { Identifier.ValueText: var owner },
+            Name.Identifier.ValueText: "Message",
+        } && owner == caught.ValueText;
+        if (!isOwnMessage
+            && model.GetConstantValue(messageArgument, context.CancellationToken) is not { HasValue: true, Value: string })
             return;
+
+        // Structured values that are compile-time constants ("Failed in {Method}", nameof(Run)) add no runtime context.
+        for (var i = 2; i < arguments.Count; i++)
+        {
+            if (!model.GetConstantValue(arguments[i].Expression, context.CancellationToken).HasValue)
+                return;
+        }
 
         // Then semantics: it really is Microsoft.Extensions.Logging's extension on ILogger.
         if (model.GetSymbolInfo(invocation, context.CancellationToken).Symbol is not IMethodSymbol method

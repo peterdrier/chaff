@@ -35,11 +35,11 @@ Chaff is a development dependency (`PrivateAssets="all"`): it runs at build time
 | [SLOP0007](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0007.md) | Naming | None | Sentence-length method or test names, or `And` joining two actions |
 | [SLOP0008](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0008.md) | Structure | None | A hand-written `partial` type split across files |
 | [SLOP0009](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0009.md) | Design | None | A dead speculative optional parameter on a private or internal method |
-| [SLOP0010](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0010.md) | Messages | None | A failure message that joins causes with `or` ("invalid or expired") |
+| [SLOP0010](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0010.md) | Messages | None | A failure message that joins causes with `or` or `/` ("invalid or expired") |
 | [SLOP0011](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0011.md) | Nullability | None | `?? ""` or `?? string.Empty` in an interpolation, or `??`/`?.` on a value flow analysis **proves** non-null |
-| [SLOP0012](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0012.md) | Comments | None | `// Arrange` / `// Act` / `// Assert` labels |
+| [SLOP0012](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0012.md) | Comments | None | `// Arrange` / `// Act` / `// Assert` labels, alone or before text (`// Act - …`) |
 | [SLOP0013](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0013.md) | Comments | None | `#region` / `#endregion`. **Off by default**, opt in |
-| [SLOP0014](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0014.md) | Logging | None | A `catch` that only logs the exception with a fixed message and rethrows. **Off by default**, opt in |
+| [SLOP0014](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0014.md) | Logging | None | A `catch` that only logs the exception, with no runtime context, and rethrows. **Off by default**, opt in |
 
 Every rule reports at `suggestion` (`Info`) severity, except SLOP0013 (regions) and SLOP0014 (log-and-rethrow), which are off until you enable them. Both describe habits some teams keep on purpose. Raise or silence rules, and tune limits, in `.editorconfig`:
 

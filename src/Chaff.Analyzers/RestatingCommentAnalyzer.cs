@@ -37,7 +37,7 @@ public sealed class RestatingCommentAnalyzer : DiagnosticAnalyzer
         defaultSeverity: DiagnosticSeverity.Info,
         isEnabledByDefault: true,
         helpLinkUri: HelpLinks.For(AaaDiagnosticId),
-        description: "A standalone `// Arrange`, `// Act` or `// Assert` label. Separate from SLOP0006 because many teams keep these on purpose.");
+        description: "A `// Arrange`, `// Act` or `// Assert` label, alone or before text after a `-`, `:` or dash. Separate from SLOP0006 because many teams keep these on purpose.");
 
     private static readonly DiagnosticDescriptor RegionRule = new(
         RegionDiagnosticId,
@@ -53,8 +53,17 @@ public sealed class RestatingCommentAnalyzer : DiagnosticAnalyzer
 
     private const RegexOptions Options = RegexOptions.Compiled | RegexOptions.CultureInvariant;
 
+    // One to three phases joined by `/`, `&` or `and`: "Arrange", "Act & Assert", "Act and Assert".
+    private const string AaaLabel = @"(?:arrange|act|assert)(?:(?:\s*[/&]\s*|\s+and\s+)(?:arrange|act|assert)){0,2}";
+
     private static readonly Regex AaaScaffold = new(
-        @"^(?:arrange|act|assert)(?:\s*[/&]\s*(?:arrange|act|assert))?\s*[.:]?\s*$",
+        $@"^{AaaLabel}\s*[.:]?\s*$",
+        Options | RegexOptions.IgnoreCase);
+
+    // "Act - get the count", "Arrange: create user", "Assert — no rows": a label, then a separator, then text.
+    // A hyphen needs a space beside it, so "act-like" is not a label; "Assert that x" has no separator and is prose.
+    private static readonly Regex AaaLabelWithText = new(
+        $@"^(?<label>{AaaLabel})(?:\s*[:\u2013\u2014]|\s*-\s|\s+-)\s*\S",
         Options | RegexOptions.IgnoreCase);
 
     private static readonly Regex DividerBanner = new(
@@ -188,6 +197,15 @@ public sealed class RestatingCommentAnalyzer : DiagnosticAnalyzer
                 AaaRule,
                 trivia.GetLocation(),
                 $"Remove standalone '// {body}' scaffold comment"));
+            return;
+        }
+
+        if (AaaLabelWithText.Match(body) is { Success: true } labelled && IsStandaloneAaaComment(trivia))
+        {
+            context.ReportDiagnostic(Diagnostic.Create(
+                AaaRule,
+                trivia.GetLocation(),
+                $"Remove the '{labelled.Groups["label"].Value}' scaffold label; keep the rest only if it says what the code does not"));
             return;
         }
 
