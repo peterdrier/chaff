@@ -25,9 +25,10 @@ public sealed class RedundantNullCoalescingAnalyzer : DiagnosticAnalyzer
         helpLinkUri: HelpLinks.For(DiagnosticId),
         description: "Flags `?? \"\"` / `?? string.Empty` inside plain string interpolations, and `??` or `?.` on expressions that nullable flow analysis proves non-null. " +
             "A non-null annotation alone is not proof: configuration POCOs, EF navigations and deserialized models are routinely null despite one. " +
-            "A member, field or parameter is trusted only when it is declared nullable (`T?`) and flow analysis has seen a check; " +
-            "a local only when every value assigned to it is proven or inherently non-null. " +
-            "Like the compiler, the rule assumes a property read twice in one method returns the same value.");
+            "A member, field or parameter is trusted only when it is declared nullable (`T?`) and a C# null check dominates the use; " +
+            "a local only when every value assigned to it is proven or inherently non-null, or a check dominates the use. " +
+            "`x!`, `Debug.Assert` and attributes such as `[DoesNotReturnIf]` or `[NotNull]` are not checks. " +
+            "A check on a field or property holds until the next call, `await` or assignment.");
 
     public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; } = ImmutableArray.Create(Rule);
 
