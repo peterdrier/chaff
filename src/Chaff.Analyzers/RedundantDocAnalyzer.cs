@@ -48,6 +48,12 @@ public sealed class RedundantDocAnalyzer : DiagnosticAnalyzer
     // "whether [is carnet sale computed]". Two or more words, so "[optional]" or "[deprecated]" still count as prose.
     private static readonly Regex GhostDocPhrase = new(@"\[[a-z]+(?:\s+[a-z]+)+\]", Options);
 
+    // "Returns this builder", "the same instance": a fluent method's contract is that it returns its receiver, not a copy.
+    private static readonly Regex SelfReference = new(@"\b(?:this|itself|same\s+instance)\b", Options | RegexOptions.IgnoreCase);
+
+    // "The adjacent sibling combinator +.", "true for <c>/</c> and <c>\</c>": the symbol is the content.
+    private static readonly char[] Symbols = { '+', '|', '*', '/', '\\', '<', '>', '=', '~', '^' };
+
     public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; } = ImmutableArray.Create(Rule);
 
     public override void Initialize(AnalysisContext context)
@@ -63,6 +69,10 @@ public sealed class RedundantDocAnalyzer : DiagnosticAnalyzer
     {
         var symbol = context.Symbol;
         var name = symbol is IMethodSymbol { MethodKind: MethodKind.Constructor, ContainingType: { } type } ? type.Name : symbol.Name;
+
+        // A C# 14 extension block has no name; it displays as "extension(IEnumerable<T>)".
+        if (name.Length == 0)
+            name = symbol.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat);
 
         // Word sets are built once per symbol and element kind, not once per element (SLOP0001 was the costliest rule).
         var cache = new Dictionary<string, KnownWords>(StringComparer.Ordinal);
@@ -130,8 +140,16 @@ public sealed class RedundantDocAnalyzer : DiagnosticAnalyzer
 
     private static bool IsRedundant(ISymbol symbol, string tag, string? documentedParamName, string content, Dictionary<string, KnownWords> cache)
     {
+        // <param name="x"><inheritdoc cref="..."/></param> and <include file="..."/> bring their text from elsewhere.
+        if (content.IndexOf("<inheritdoc", StringComparison.Ordinal) >= 0 || content.IndexOf("<include", StringComparison.Ordinal) >= 0)
+            return false;
+
         var strippedExterior = Exterior.Replace(content, " ");
         var proseWithRefs = Tag.Replace(Reference.Replace(strippedExterior, " $1 "), " ");
+
+        var proseWithoutRefs = Tag.Replace(strippedExterior, " ").Replace("&lt;", "<").Replace("&gt;", ">");
+        if (proseWithoutRefs.IndexOfAny(Symbols) >= 0)
+            return false;
 
         if (tag is "returns" or "value" && TaskBoilerplate.IsMatch(proseWithRefs))
             return true;
@@ -146,6 +164,9 @@ public sealed class RedundantDocAnalyzer : DiagnosticAnalyzer
             return false;
 
         var prose = WordTokenizer.NormalizeText(proseWithRefs);
+
+        if (tag == "returns" && SelfReference.IsMatch(prose) && ReturnsReceiver(symbol))
+            return false;
 
         // Route paths, fragments, and URLs carry concrete information that punctuation-stripping would lose.
         if (WordTokenizer.ContainsRouteOrUrl(prose))
@@ -361,16 +382,46 @@ public sealed class RedundantDocAnalyzer : DiagnosticAnalyzer
         }
     }
 
+    // A primary constructor (record, or C# 12 class and struct) is declared by the type declaration itself.
     private static ImmutableArray<IParameterSymbol> GetParameters(ISymbol symbol) => symbol switch
     {
         IMethodSymbol method => method.Parameters,
         IPropertySymbol property => property.Parameters,
-        INamedTypeSymbol { IsRecord: true } record => record.InstanceConstructors
+        INamedTypeSymbol type => type.InstanceConstructors
             .FirstOrDefault(c => !c.IsImplicitlyDeclared && c.Parameters.Length > 0
-                && c.DeclaringSyntaxReferences.Any(r => record.DeclaringSyntaxReferences.Any(rr => rr.Span == r.Span)))
+                && c.DeclaringSyntaxReferences.Any(r => type.DeclaringSyntaxReferences.Any(rr => rr.SyntaxTree == r.SyntaxTree && rr.Span == r.Span)))
             ?.Parameters ?? ImmutableArray<IParameterSymbol>.Empty,
         _ => ImmutableArray<IParameterSymbol>.Empty,
     };
+
+    /// <summary>
+    /// A fluent method: it returns a type parameter, or a type its receiver (the containing type, or an extension
+    /// method's <c>this</c> parameter) converts to.
+    /// </summary>
+    private static bool ReturnsReceiver(ISymbol symbol)
+    {
+        if (symbol is not IMethodSymbol { ReturnsVoid: false } method || IsBoolLike(method.ReturnType))
+            return false;
+
+        var returned = method.ReturnType;
+        if (returned is ITypeParameterSymbol)
+            return true;
+
+        var receiver = method.IsExtensionMethod ? method.Parameters[0].Type : method.ContainingType;
+        if (receiver is null)
+            return false;
+
+        bool Same(ITypeSymbol? type) =>
+            type is not null && SymbolEqualityComparer.Default.Equals(type.OriginalDefinition, returned.OriginalDefinition);
+
+        for (var current = receiver; current is not null; current = current.BaseType)
+        {
+            if (Same(current))
+                return true;
+        }
+
+        return receiver.AllInterfaces.Any(Same);
+    }
 
     private static ITypeSymbol? GetMemberValueType(ISymbol symbol) => symbol switch
     {

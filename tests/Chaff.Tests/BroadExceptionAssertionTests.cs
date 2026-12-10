@@ -145,6 +145,108 @@ public class BroadExceptionAssertionTests
         return test.RunAsync();
     }
 
+    [Fact]
+    public Task InjectedLocalsThrowsAndSequences_GetSameInstanceAdvice()
+    {
+        var test = Test(Stubs + """
+            public interface IRepo { Task ProvisionAsync(); void Save(); }
+            public class Sequence { public Sequence ThenThrow(Exception ex) => this; }
+            public static class StubExt
+            {
+                public static void ThrowsAsync(this Task call, Exception ex) { }
+                public static Sequence FirstThrow(this IRepo repo, Exception ex) => new();
+            }
+
+            public class ProvisionTests
+            {
+                public async Task FromLocal(IRepo repo)
+                {
+                    var injected = new InvalidOperationException("db down");
+                    repo.ProvisionAsync().ThrowsAsync(injected);
+                    Func<Task> act = () => repo.ProvisionAsync();
+                    await {|#0:act.Should().ThrowAsync<InvalidOperationException>()|};
+                }
+
+                public void FromThrow()
+                {
+                    Action act = () => throw new ArgumentException("bad");
+                    {|#1:act.Should().Throw<ArgumentException>()|};
+                }
+
+                public void FromSequence(IRepo repo)
+                {
+                    repo.FirstThrow(new TimeoutException()).ThenThrow(new NotSupportedException());
+                    Action act = () => repo.Save();
+                    {|#2:Assert.Throws<NotSupportedException>(act)|};
+                }
+
+                public void OtherTypeInjected(IRepo repo)
+                {
+                    repo.FirstThrow(new TimeoutException());
+                    Action act = () => repo.Save();
+                    {|#3:Assert.Throws<InvalidOperationException>(act)|};
+                }
+            }
+            """);
+        const string injected = "this test injects that exception, so assert it is the same instance (.Which.Should().BeSameAs(injected)) or check its message (.WithMessage(...))";
+        test.ExpectedDiagnostics.Add(Expected(0, "InvalidOperationException", injected));
+        test.ExpectedDiagnostics.Add(Expected(1, "ArgumentException", injected));
+        test.ExpectedDiagnostics.Add(Expected(2, "NotSupportedException", injected));
+        test.ExpectedDiagnostics.Add(Expected(3, "InvalidOperationException", "assert on the exception message, parameter name, or inner exception as well"));
+        return test.RunAsync();
+    }
+
+    [Fact]
+    public Task TypeOnlyInjection_IsKept() => Test(
+        Stubs + """
+        public interface IRepo { void Save(); }
+        public class Setup { public void Throws<T>() where T : Exception, new() { } public void Throws(Exception ex) { } }
+        public static class StubExt { public static Setup Setup(this IRepo repo) => new(); }
+
+        public class SaveTests
+        {
+            public void Generic(IRepo repo)
+            {
+                repo.Setup().Throws<InvalidOperationException>();
+                Action act = () => repo.Save();
+                act.Should().Throw<InvalidOperationException>();
+            }
+
+            public void GenericOfAnotherType(IRepo repo)
+            {
+                repo.Setup().Throws<NotSupportedException>();
+                Action act = () => repo.Save();
+                [|act.Should().Throw<InvalidOperationException>()|];
+            }
+        }
+        """).RunAsync();
+
+    [Fact]
+    public Task WildcardMessages_CheckNothing() => Test(
+        Stubs + """
+        public class ServiceTests
+        {
+            public async Task Assertions()
+            {
+                Action act = () => { };
+                Func<Task> asyncAct = () => Task.CompletedTask;
+
+                [|act.Should().Throw<InvalidOperationException>()|].WithMessage("*");
+                [|act.Should().Throw<InvalidOperationException>()|].WithMessage("");
+                await [|asyncAct.Should().ThrowAsync<InvalidOperationException>()|].WithMessage("**");
+                act.Should().Throw<InvalidOperationException>().WithMessage("*").WithParameterName("id");
+                act.Should().Throw<InvalidOperationException>().WithMessage("*closed*");
+                var kept = act.Should().Throw<InvalidOperationException>().WithMessage("*");
+                _ = kept;
+            }
+        }
+        """).RunAsync();
+
+    private static DiagnosticResult Expected(int location, string type, string advice) =>
+        new DiagnosticResult(BroadExceptionAssertionAnalyzer.DiagnosticId, Microsoft.CodeAnalysis.DiagnosticSeverity.Info)
+            .WithLocation(location)
+            .WithArguments(type, advice);
+
     private static CSharpCodeFixTest<BroadExceptionAssertionAnalyzer, EmptyCodeFixProvider, DefaultVerifier> Test(string source) =>
         new() { TestCode = source };
 }

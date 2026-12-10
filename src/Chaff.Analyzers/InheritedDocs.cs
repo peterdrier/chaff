@@ -19,6 +19,8 @@ internal static class InheritedDocs
     private static readonly Regex Tag = new("<[^>]*>", Options);
     private static readonly Regex Cref = new(@"\bcref\s*=\s*""([^""]*)""", Options);
 
+    private static readonly string[] BoolWords = { WordTokenizer.Stem("true"), WordTokenizer.Stem("false") };
+
     /// <summary>The members <paramref name="symbol"/> overrides or implements; empty when it does neither.</summary>
     private static IReadOnlyList<ISymbol> Bases(ISymbol symbol)
     {
@@ -152,7 +154,11 @@ internal static class InheritedDocs
         foreach (var word in WordTokenizer.Words(prose))
         {
             var stem = WordTokenizer.Stem(word);
-            if (!baseWords.Contains(stem) && !declaration.Known.Contains(stem))
+            if (baseWords.Contains(stem))
+                continue;
+
+            // "true for YAML" on a bool override narrows the base's contract: true/false are free only on a fresh doc.
+            if (!declaration.Known.Contains(stem) || BoolWords.Contains(stem))
                 return false;
         }
 

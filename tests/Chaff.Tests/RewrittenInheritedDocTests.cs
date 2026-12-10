@@ -57,6 +57,32 @@ public class RewrittenInheritedDocTests
     }
 
     [Fact]
+    public Task TrueOrFalseOnABoolOverride_IsNotFreeFiller()
+    {
+        // Markdig: "true for YAML" narrows the base contract to one case, so it is documentation.
+        const string source = """
+            public abstract class BlockParser
+            {
+                /// <summary>Gets a value indicating whether this parser handles the block.</summary>
+                public abstract bool Handles { get; }
+
+                /// <summary>Returns true when this parser closes the block.</summary>
+                public abstract bool Closes { get; }
+            }
+
+            public class YamlBlockParser : BlockParser
+            {
+                /// <summary>True for YAML block.</summary>
+                public override bool Handles => true;
+
+                [|/// <summary>True for the block.</summary>|]
+                public override bool Closes => true;
+            }
+            """;
+        return Test(source, source).RunAsync();
+    }
+
+    [Fact]
     public Task ReversedOperands_AreNotAParaphrase()
     {
         const string source = """

@@ -339,6 +339,84 @@ public class RedundantDocTests
         return Test(source).RunAsync();
     }
 
+    [Fact]
+    public Task InheritdocAndIncludeInsideElements_AreKept() => Test(
+        """
+        public class Scheduler
+        {
+            /// <param name="job"><inheritdoc cref="Run(string)" path="/param[@name='job']"/></param>
+            /// <param name="trigger"><include file="docs.xml" path="doc/param[@name='trigger']/*"/></param>
+            public void Schedule(string job, string trigger) { }
+
+            /// [|<param name="job">The job.</param>|]
+            public void Run(string job) { }
+        }
+        """).RunAsync();
+
+    [Fact]
+    public Task OperatorAndPathSymbols_AreKept() => Test(
+        """
+        public class Selectors
+        {
+            /// <summary>The adjacent sibling combinator +.</summary>
+            public const string AdjacentSiblingCombinator = "+";
+
+            /// <summary>The <c>&lt;</c> less than comparison.</summary>
+            public const string LessThanComparison = "<";
+
+            /// <returns>true for <c>/</c> and <c>\</c>.</returns>
+            public bool IsSeparator(char c) => c is '/' or '\\';
+
+            /// [|<summary>The descendant combinator.</summary>|]
+            public const string DescendantCombinator = " ";
+        }
+        """).RunAsync();
+
+    [Fact]
+    public Task FluentSelfReturns_AreKept() => Test(
+        """
+        public interface IRequest { }
+
+        public class RequestBuilder : IRequest
+        {
+            /// <returns>This request builder.</returns>
+            public RequestBuilder WithName(string name) => this;
+
+            /// <returns>This request.</returns>
+            public IRequest WithAge(int age) => this;
+
+            /// [|<returns>The request builder.</returns>|]
+            public RequestBuilder Copy() => new();
+
+            /// [|<returns>This string.</returns>|]
+            public string Text() => "";
+
+            /// [|<returns>True if this is enabled.</returns>|]
+            public bool Enabled() => true;
+        }
+
+        public static class RequestExtensions
+        {
+            /// <returns>This request.</returns>
+            public static IRequest WithHeader(this IRequest request, string header) => request;
+
+            /// <returns>The same instance of T.</returns>
+            public static T Configure<T>(this T target) => target;
+        }
+        """).RunAsync();
+
+    [Fact]
+    public Task PrimaryConstructorParameters_AreKnownOnClasses() => Test(
+        """
+        public class OrderLogger { }
+
+        /// [|<param name="logger">The order logger.</param>|]
+        public class OrderService(OrderLogger logger)
+        {
+            public OrderLogger Logger => logger;
+        }
+        """).RunAsync();
+
     [Theory]
     [InlineData(DocumentationMode.Parse)]
     [InlineData(DocumentationMode.None)]

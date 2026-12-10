@@ -26,7 +26,8 @@ public sealed class RestatingCommentAnalyzer : DiagnosticAnalyzer
         isEnabledByDefault: true,
         helpLinkUri: HelpLinks.For(DiagnosticId),
         description: "A single-line comment that only restates the next statement, or an ASCII divider banner. " +
-            "Comments of fewer than two content words, and section headings above an if/foreach/while with a multi-statement body, are left alone.");
+            "Comments of fewer than two words, comments with notation (==, ->, [, arithmetic), section headings above an if/foreach/while with a multi-statement body, " +
+            "and dividers framing a license header or an ASCII diagram are left alone.");
 
     private static readonly DiagnosticDescriptor AaaRule = new(
         AaaDiagnosticId,
@@ -63,6 +64,15 @@ public sealed class RestatingCommentAnalyzer : DiagnosticAnalyzer
     private static readonly Regex DirectiveOrMarker = new(
         @"^(?:todo|fixme|hack|bug|note|undone|xxx|review|warn|warning|optimize|perf|safety|invariant|arch|resharper|nolint|pragma|noinspection|nullable|nosonar|suppress|cspell|prettier|eslint|sonar|cs\d+|ca\d+|ide\d+|slop\d+|sa\d+)\b|^\s*[a-zA-Z_][a-zA-Z0-9_-]*\s*:",
         Options | RegexOptions.IgnoreCase);
+
+    // Notation says something the code's words don't: "// x == y", "// a -> b", "// [start, end)", "// floor(n / 2)".
+    private static readonly Regex Notation = new(
+        @"==|->|\[|\b(?:floor|ceil(?:ing)?|round|min|max|abs|sqrt|pow|log|exp|mod)\s*\(|[\w)]\s*[+*/%^]\s*[\w(]|[\w)]\s+-\s+[\w(]",
+        Options | RegexOptions.IgnoreCase);
+
+    private static readonly Regex Whitespace = new(@"\s+", Options);
+
+    private static readonly Regex FrameText = new(@"\b(?:copyright|licen[cs]e[ds]?)\b", Options | RegexOptions.IgnoreCase);
 
     private static readonly ImmutableHashSet<string> MeaningfulWords = ImmutableHashSet.Create(
         StringComparer.Ordinal,
@@ -118,7 +128,7 @@ public sealed class RestatingCommentAnalyzer : DiagnosticAnalyzer
 
             if (IsDividerBanner(body))
             {
-                if (reportedSpans.Add(trivia.SpanStart))
+                if (!FramesLicenseOrDiagram(trivia) && reportedSpans.Add(trivia.SpanStart))
                 {
                     context.ReportDiagnostic(Diagnostic.Create(
                         RestatingRule,
@@ -186,7 +196,11 @@ public sealed class RestatingCommentAnalyzer : DiagnosticAnalyzer
 
     private static bool RestatesOwningStatement(SyntaxTrivia comment, string body)
     {
-        if (DirectiveOrMarker.IsMatch(body) || WordTokenizer.ContainsRouteOrUrl(body))
+        // "// PetaPoco", "// SByte": a one-token label is low value, but not a restatement.
+        if (Whitespace.Split(body).Length < 2)
+            return false;
+
+        if (DirectiveOrMarker.IsMatch(body) || WordTokenizer.ContainsRouteOrUrl(body) || Notation.IsMatch(body))
             return false;
 
         foreach (var statement in OwningStatements(comment))
@@ -217,6 +231,50 @@ public sealed class RestatingCommentAnalyzer : DiagnosticAnalyzer
         }
 
         return symbolCount >= 4;
+    }
+
+    /// <summary>
+    /// A divider in a comment block that holds a copyright or license notice, or an ASCII diagram
+    /// (lines starting with <c>|</c> or <c>+-</c>), is part of that frame or drawing.
+    /// </summary>
+    private static bool FramesLicenseOrDiagram(SyntaxTrivia divider)
+    {
+        var token = divider.Token;
+        var list = token.LeadingTrivia.Contains(divider) ? token.LeadingTrivia : token.TrailingTrivia;
+        var index = list.IndexOf(divider);
+        if (index < 0)
+            return false;
+
+        foreach (var direction in new[] { -1, 1 })
+        {
+            var eols = 0;
+            for (var i = index + direction; i >= 0 && i < list.Count; i += direction)
+            {
+                var trivia = list[i];
+                if (trivia.IsKind(SyntaxKind.WhitespaceTrivia))
+                    continue;
+                if (trivia.IsKind(SyntaxKind.EndOfLineTrivia))
+                {
+                    if (++eols > 1)
+                        break;
+                    continue;
+                }
+
+                if (!trivia.IsKind(SyntaxKind.SingleLineCommentTrivia) && !trivia.IsKind(SyntaxKind.MultiLineCommentTrivia))
+                    break;
+
+                eols = 0;
+                var text = trivia.ToString();
+                if (FrameText.IsMatch(text))
+                    return true;
+
+                var line = trivia.IsKind(SyntaxKind.SingleLineCommentTrivia) ? text.TrimStart('/').Trim() : "";
+                if (line.StartsWith("|", StringComparison.Ordinal) || line.StartsWith("+-", StringComparison.Ordinal))
+                    return true;
+            }
+        }
+
+        return false;
     }
 
     private static bool IsStandaloneAaaComment(SyntaxTrivia trivia)
