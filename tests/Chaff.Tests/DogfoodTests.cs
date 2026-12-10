@@ -53,6 +53,9 @@ public class DogfoodTests
             ("SLOP0013", "PositiveExamples.cs"),
             ("SLOP0013", "PositiveExamples.cs"),
             ("SLOP0014", "PositiveExamples.cs"),
+            ("SLOP0015", "PositiveExamples.cs"),
+            ("SLOP0016", "PositiveExamples.cs"),
+            ("SLOP0017", "PositiveExamples.cs"),
         };
         Assert.Equal(expected, actual);
     }

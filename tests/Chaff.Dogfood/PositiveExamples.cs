@@ -74,6 +74,24 @@ public sealed class PositiveExamples : DocumentedBase
             throw;
         }
     }
+
+    // SLOP0015: the catch swallows every exception without a word.
+    public void Swallow()
+    {
+        try { Run(); }
+        catch { }
+    }
+
+    // SLOP0016: the titled banner below.
+    // ── Helpers ──────────────
+    public void Helper() { }
+
+    // SLOP0017: the only await is an already-completed task.
+    public async Task Start()
+    {
+        Run();
+        await Task.CompletedTask;
+    }
 }
 
 public abstract class DocumentedBase

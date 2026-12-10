@@ -221,7 +221,7 @@ public sealed class {NAME}
 
     $expected = @(
         'SLOP0001 Contracts.cs', 'SLOP0001 Legacy.cs', 'SLOP0008 Partial.Other.cs') +
-        @(1..14 | Where-Object { $_ -ne 8 } | ForEach-Object { 'SLOP{0:D4} PositiveExamples.cs' -f $_ })
+        @(1..17 | Where-Object { $_ -ne 8 } | ForEach-Object { 'SLOP{0:D4} PositiveExamples.cs' -f $_ })
     $actual = @($reported | ForEach-Object { "$($_.Id) $($_.File)" } | Sort-Object -Unique)
     $missing = @($expected | Where-Object { $actual -notcontains $_ })
     Assert-True ($missing.Count -eq 0) "expected diagnostics did not fire: $($missing -join ', ')"
