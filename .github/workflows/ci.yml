@@ -37,7 +37,9 @@ jobs:
         with:
           dotnet-version: ${{ matrix.sdk }}
       # The runner image has other SDKs installed; pin the one under test for the pack and the consumer.
-      - run: echo '{ "sdk": { "version": "${{ steps.setup.outputs.dotnet-version }}", "rollForward": "disable" } }' > global.json
+      - name: Pin SDK in global.json
+        run: |
+          printf '{"sdk":{"version":"%s","rollForward":"disable"}}\n' '${{ steps.setup.outputs.dotnet-version }}' > global.json
       - name: Pack and verify the package
         shell: pwsh
         run: ./scripts/verify-package.ps1 -TargetFramework ${{ matrix.tfm }}
