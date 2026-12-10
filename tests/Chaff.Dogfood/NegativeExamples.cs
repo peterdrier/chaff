@@ -65,4 +65,22 @@ public sealed class NegativeExamples : DocumentedBase
             throw;
         }
     }
+
+    // SLOP0015: the catch names the one failure it expects.
+    public void ParseOrIgnore()
+    {
+        try { Run(); }
+        catch (FormatException) { }
+    }
+
+    // SLOP0016: a state diagram, not a section banner.
+    // Idle ---> Running
+    public void Transition() { }
+
+    // SLOP0017: the method yields to the scheduler.
+    public async Task Start()
+    {
+        Run();
+        await Task.Yield();
+    }
 }

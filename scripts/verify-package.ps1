@@ -7,7 +7,7 @@ Builds a two-project consumer that references the packed Chaff package (not the 
 that `dotnet --version` resolves in the repo root, then checks that:
 - the package ships buildTransitive/Chaff.props and its preset .globalconfig files;
 - every rule reports from the installed package, with SLOP0013 and SLOP0014 opted in through .editorconfig;
-- <ChaffPreset>warn</ChaffPreset> raises SLOP0001-SLOP0012 to warning and leaves SLOP0013 and SLOP0014 off;
+- <ChaffPreset>warn</ChaffPreset> raises default-on rules (SLOP0001-SLOP0012, SLOP0015-SLOP0017) to warning and leaves SLOP0013 and SLOP0014 off;
 - <ChaffPreset>strict</ChaffPreset> raises every rule to warning, and .editorconfig still overrides it;
 - an unknown <ChaffPreset> fails the build with CHAFF001;
 - generated files stay quiet;
@@ -233,7 +233,7 @@ public sealed class {NAME}
 
     $expected = @(
         'SLOP0001 Contracts.cs', 'SLOP0001 Legacy.cs', 'SLOP0008 Partial.Other.cs') +
-        @(1..14 | Where-Object { $_ -ne 8 } | ForEach-Object { 'SLOP{0:D4} PositiveExamples.cs' -f $_ })
+        @(1..17 | Where-Object { $_ -ne 8 } | ForEach-Object { 'SLOP{0:D4} PositiveExamples.cs' -f $_ })
     $actual = @($reported | ForEach-Object { "$($_.Id) $($_.File)" } | Sort-Object -Unique)
     $missing = @($expected | Where-Object { $actual -notcontains $_ })
     Assert-True ($missing.Count -eq 0) "expected diagnostics did not fire: $($missing -join ', ')"
@@ -261,10 +261,10 @@ public sealed class {NAME}
         Assert-True ($belowWarning.Count -eq 0) "ChaffPreset $preset did not raise to warning: $($belowWarning -join ', ')"
     }
 
-    $defaultOn = @(1..12 | ForEach-Object { 'SLOP{0:D4}' -f $_ })
+    $defaultOn = @((1..12) + (15..17) | ForEach-Object { 'SLOP{0:D4}' -f $_ })
     Assert-Preset 'warn' $defaultOn
     Write-Utf8 $editorConfig "root = true`n`n[*.cs]`ndotnet_diagnostic.SLOP0012.severity = none`n"
-    Assert-Preset 'Strict' (@($defaultOn | Where-Object { $_ -ne 'SLOP0012' }) + 'SLOP0013', 'SLOP0014')
+    Assert-Preset 'Strict' (@((@($defaultOn | Where-Object { $_ -ne 'SLOP0012' }) + 'SLOP0013', 'SLOP0014') | Sort-Object))
 
     Set-Preset 'bogus'
     $bogus = & dotnet build $appProject '-nologo' '-tl:off'

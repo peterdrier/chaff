@@ -32,10 +32,10 @@ Chaff is a development dependency (`PrivateAssets="all"`): it runs at build time
 
 | `ChaffPreset` | Effect |
 |---|---|
-| `default` or unset | SLOP0001–SLOP0012 at `suggestion`; SLOP0013 and SLOP0014 off |
-| `warn` | SLOP0001–SLOP0012 at `warning`; SLOP0013 and SLOP0014 off |
+| `default` or unset | Default-on rules (SLOP0001–SLOP0012, SLOP0015–SLOP0017) at `suggestion`; SLOP0013 and SLOP0014 off |
+| `warn` | Default-on rules (SLOP0001–SLOP0012, SLOP0015–SLOP0017) at `warning`; SLOP0013 and SLOP0014 off |
 | `strict` | Every rule, including SLOP0013 and SLOP0014, at `warning` |
-| `error` | SLOP0001–SLOP0012 at `error`; SLOP0013 and SLOP0014 off |
+| `error` | Default-on rules (SLOP0001–SLOP0012, SLOP0015–SLOP0017) at `error`; SLOP0013 and SLOP0014 off |
 
 A preset is a `.globalconfig` at `global_level = -100`, so any `.editorconfig` or `.globalconfig` severity in your repository overrides it. An unknown value fails the build with `CHAFF001`.
 
@@ -57,6 +57,9 @@ A preset is a `.globalconfig` at `global_level = -100`, so any `.editorconfig` o
 | [SLOP0012](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0012.md) | Comments | None | `// Arrange` / `// Act` / `// Assert` labels |
 | [SLOP0013](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0013.md) | Comments | None | `#region` / `#endregion`. **Off by default**, opt in |
 | [SLOP0014](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0014.md) | Logging | None | A `catch` that only logs the exception with a fixed message and rethrows. **Off by default**, opt in |
+| [SLOP0015](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0015.md) | ErrorHandling | None | An empty, uncommented `catch { }` or `catch (Exception) { }` with no `when` filter |
+| [SLOP0016](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0016.md) | Comments | None | A titled section banner such as `// ── Helpers ──` or `// === Validation ===` |
+| [SLOP0017](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0017.md) | Async | **None** (it would change when exceptions surface) | An `async` method or lambda whose every `await` is an already-completed task (`await Task.CompletedTask`) |
 
 Every rule reports at `suggestion` (`Info`) severity, except SLOP0013 (regions) and SLOP0014 (log-and-rethrow), which are off until you enable them. Both describe habits some teams keep on purpose. Raise or silence rules, and tune limits, in `.editorconfig`:
 
@@ -77,7 +80,7 @@ chaff_max_test_words = 10
 
 SLOP0002 offers a fix for eligible identical single-line XML documentation on a member with one documented base. The other rules are diagnostic-only. For example, deleting comment lines can change `CallerLineNumber`, simplifying an interpolation can change `CallerArgumentExpression`, and removing optional defaults can break other build configurations.
 
-The [dogfooding project](tests/Chaff.Dogfood/) builds labeled examples of all fourteen rules. Automated analyzer and code-fix assertions live in `tests/Chaff.Tests`.
+The [dogfooding project](tests/Chaff.Dogfood/) builds labeled examples of all seventeen rules. Automated analyzer and code-fix assertions live in `tests/Chaff.Tests`.
 
 ## Running fixes in bulk
 
