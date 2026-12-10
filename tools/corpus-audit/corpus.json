@@ -1,0 +1,253 @@
+{
+  "repos": [
+    {
+      "name": "Humanizer",
+      "repo": "https://github.com/Humanizr/Humanizer",
+      "commit": "4574b93883bf48e3f0f3bca73297054537317ab2",
+      "category": "library",
+      "targets": [
+        "Humanizer.slnx"
+      ]
+    },
+    {
+      "name": "FluentValidation",
+      "repo": "https://github.com/FluentValidation/FluentValidation",
+      "commit": "5903fa65863ec66dabf10646b9c09b33130a03e8",
+      "category": "validation",
+      "targets": [
+        "FluentValidation.sln"
+      ]
+    },
+    {
+      "name": "Polly",
+      "repo": "https://github.com/App-vNext/Polly",
+      "commit": "b10be127a2645fc59655c6df594f8ea1620b5419",
+      "category": "resilience",
+      "targets": [
+        "Polly.slnx"
+      ],
+      "sdk": "11.0.100"
+    },
+    {
+      "name": "CsvHelper",
+      "repo": "https://github.com/JoshClose/CsvHelper",
+      "commit": "b4151b6dbafc90de35a3016ba96218ecc4e6f88c",
+      "category": "data",
+      "targets": [
+        "CsvHelper.sln"
+      ]
+    },
+    {
+      "name": "Bogus",
+      "repo": "https://github.com/bchavez/Bogus",
+      "commit": "6ece18c5c22648ab4606e45a0aaf2f07fc5259e4",
+      "category": "testing",
+      "targets": [
+        "Source/Bogus.sln"
+      ]
+    },
+    {
+      "name": "Scrutor",
+      "repo": "https://github.com/khellang/Scrutor",
+      "commit": "7f315dab5b0f7134a6be58941db1da8c904507e2",
+      "category": "di",
+      "targets": [
+        "Scrutor.sln"
+      ]
+    },
+    {
+      "name": "MediatR",
+      "repo": "https://github.com/jbogard/MediatR",
+      "commit": "1fad4c7a35c8dd4e733a0f8d43e28eddc1aa5f5b",
+      "category": "library",
+      "targets": [
+        "MediatR.slnx"
+      ]
+    },
+    {
+      "name": "Serilog",
+      "repo": "https://github.com/serilog/serilog",
+      "commit": "c1de625ef337923e30cceaeab8c1ab67baf34cee",
+      "category": "logging",
+      "targets": [
+        "Serilog.sln"
+      ],
+      "buildArgs": [
+        "-p:PublishAot=false"
+      ],
+      "notes": "Tests include a Native AOT app that publishes on build and needs the C++ linker."
+    },
+    {
+      "name": "NodaTime",
+      "repo": "https://github.com/nodatime/nodatime",
+      "commit": "a0daa7be1d158a09f1c3ea3c90cb9c175485ecb9",
+      "category": "library",
+      "targets": [
+        "src/NodaTime.slnx"
+      ]
+    },
+    {
+      "name": "Spectre.Console",
+      "repo": "https://github.com/spectreconsole/spectre.console",
+      "commit": "04b5dac6398dce0838c48cc3a3b6d1cc8a7f1747",
+      "category": "cli",
+      "targets": [
+        "src/Spectre.Console.slnx"
+      ]
+    },
+    {
+      "name": "AngleSharp",
+      "repo": "https://github.com/AngleSharp/AngleSharp",
+      "commit": "13d0c57a166738b66ca97ec42c50aad859452686",
+      "category": "parser",
+      "targets": [
+        "src/AngleSharp.Core.sln"
+      ]
+    },
+    {
+      "name": "Flurl",
+      "repo": "https://github.com/tmenier/Flurl",
+      "commit": "36a3fa2b7e29ba1e44a39edfd0d4ae36284a6c75",
+      "category": "http",
+      "targets": [
+        "Flurl.sln"
+      ]
+    },
+    {
+      "name": "YamlDotNet",
+      "repo": "https://github.com/aaubry/YamlDotNet",
+      "commit": "2ed3325a9869c5b7109b7dda0cb17fe4294abbaa",
+      "category": "parser",
+      "targets": [
+        "YamlDotNet.sln"
+      ]
+    },
+    {
+      "name": "Shouldly",
+      "repo": "https://github.com/shouldly/shouldly",
+      "commit": "9c594fbed5111530463a55dacff4e58465d63b8a",
+      "category": "testing",
+      "targets": [
+        "Shouldly.slnx"
+      ]
+    },
+    {
+      "name": "FastEndpoints",
+      "repo": "https://github.com/FastEndpoints/FastEndpoints",
+      "commit": "9f986104cae005603934134ef034fad3344c375f",
+      "category": "web",
+      "targets": [
+        "FastEndpoints.slnx"
+      ]
+    },
+    {
+      "name": "Carter",
+      "repo": "https://github.com/CarterCommunity/Carter",
+      "commit": "c1b450226d95e15110ebf525026beb776f5322f7",
+      "category": "web",
+      "targets": [
+        "Carter.sln"
+      ]
+    },
+    {
+      "name": "Dapper",
+      "repo": "https://github.com/DapperLib/Dapper",
+      "commit": "050288cf5c186af282848fbe760322c25de9a9ae",
+      "category": "data",
+      "targets": [
+        "Dapper.slnx"
+      ]
+    },
+    {
+      "name": "Refit",
+      "repo": "https://github.com/reactiveui/refit",
+      "commit": "3cd68cddec3338789c447891da653f87c2f0f6e0",
+      "category": "http",
+      "targets": [
+        "src/Refit.slnx"
+      ]
+    },
+    {
+      "name": "Markdig",
+      "repo": "https://github.com/xoofx/markdig",
+      "commit": "737d147b92b8c430546be704258499f451677882",
+      "category": "parser",
+      "targets": [
+        "src/markdig.slnx"
+      ]
+    },
+    {
+      "name": "Newtonsoft.Json",
+      "repo": "https://github.com/JamesNK/Newtonsoft.Json",
+      "commit": "52fa3aef1f2cadcd3a3f874251eddc98d3efbbaa",
+      "category": "serialization",
+      "targets": [
+        "Src/Newtonsoft.Json.slnx"
+      ]
+    },
+    {
+      "name": "Jellyfin",
+      "repo": "https://github.com/jellyfin/jellyfin",
+      "commit": "8cee3f045c1e67744674b7b650be0aab0a410012",
+      "category": "web-app",
+      "targets": [
+        "Jellyfin.slnx"
+      ]
+    },
+    {
+      "name": "RestSharp",
+      "repo": "https://github.com/restsharp/RestSharp",
+      "commit": "6da3160c6a201af4ae4189ef865ca063cb66aa68",
+      "category": "http",
+      "targets": [
+        "RestSharp.slnx"
+      ]
+    },
+    {
+      "name": "NSubstitute",
+      "repo": "https://github.com/nsubstitute/NSubstitute",
+      "commit": "18826c8c0b432a57980fc8a0707fa4cfe1b7844c",
+      "category": "testing",
+      "targets": [
+        "NSubstitute.slnx"
+      ]
+    },
+    {
+      "name": "eShopOnWeb",
+      "repo": "https://github.com/dotnet-architecture/eShopOnWeb",
+      "commit": "4da8212117e87d808d4bbc7da6286fd2147ce606",
+      "category": "web-app",
+      "targets": [
+        "eShopOnWeb.sln"
+      ],
+      "sdk": "10.0.100"
+    },
+    {
+      "name": "CleanArchitecture",
+      "repo": "https://github.com/jasontaylordev/CleanArchitecture",
+      "commit": "daf46a6d250f85cf27e0489229f05cd3ccdde891",
+      "category": "web-app",
+      "targets": [
+        "CleanArchitecture.slnx"
+      ]
+    },
+    {
+      "name": "Quartz.NET",
+      "repo": "https://github.com/quartznet/quartznet",
+      "commit": "d236b126f5c96f1788351e207d47044adf956a02",
+      "category": "scheduling",
+      "targets": [
+        "Quartz.slnx"
+      ]
+    },
+    {
+      "name": "Stateless",
+      "repo": "https://github.com/dotnet-state-machine/stateless",
+      "commit": "11960687bb4124baf6cde0b7ea589d9c0abbb85d",
+      "category": "library",
+      "targets": [
+        "Stateless.sln"
+      ]
+    }
+  ]
+}
