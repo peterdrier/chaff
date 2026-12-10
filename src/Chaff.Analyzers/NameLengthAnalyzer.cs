@@ -68,7 +68,7 @@ public sealed class NameLengthAnalyzer : DiagnosticAnalyzer
     private static void AnalyzeMethod(SymbolAnalysisContext context)
     {
         var method = (IMethodSymbol)context.Symbol;
-        if (!IsOwnDeclaration(method))
+        if (!IsDeclaredInSource(method))
             return;
 
         var location = method.Locations[0];
@@ -81,7 +81,8 @@ public sealed class NameLengthAnalyzer : DiagnosticAnalyzer
             ? TestProblem(method.Name, ReadLimit(options, "chaff_max_test_words", DefaultMaxTestWords))
             : MethodProblem(method.Name, ReadLimit(options, "chaff_max_method_words", DefaultMaxMethodWords));
 
-        if (problem is null)
+        // Most names pass: judge the name before the base type and interface map scans.
+        if (problem is null || !IsOwnDeclaration(method))
             return;
 
         context.ReportDiagnostic(Diagnostic.Create(
@@ -105,21 +106,24 @@ public sealed class NameLengthAnalyzer : DiagnosticAnalyzer
         return fallback;
     }
 
+    private static bool IsDeclaredInSource(IMethodSymbol method) =>
+        method.MethodKind == MethodKind.Ordinary && !method.IsImplicitlyDeclared && !method.IsOverride
+        && method.Locations.Length > 0 && method.Locations[0].IsInSource;
+
+    /// <summary>Not a controller action or an interface implementation: names the method's own author chose.</summary>
     private static bool IsOwnDeclaration(IMethodSymbol method)
     {
-        if (method.MethodKind != MethodKind.Ordinary || method.IsImplicitlyDeclared || method.IsOverride
-            || method.ContainingType is null || method.Locations.Length == 0 || !method.Locations[0].IsInSource)
+        if (method.ContainingType is not { } type)
             return false;
 
-        if (method.DeclaredAccessibility == Accessibility.Public && InheritsFrom(method.ContainingType, "ControllerBase"))
+        if (method.DeclaredAccessibility == Accessibility.Public && InheritsFrom(type, "ControllerBase"))
             return false;
 
-        foreach (var iface in method.ContainingType.AllInterfaces)
+        foreach (var iface in type.AllInterfaces)
         {
             foreach (var member in iface.GetMembers(method.Name))
             {
-                if (SymbolEqualityComparer.Default.Equals(
-                        method.ContainingType.FindImplementationForInterfaceMember(member), method))
+                if (SymbolEqualityComparer.Default.Equals(type.FindImplementationForInterfaceMember(member), method))
                     return false;
             }
         }

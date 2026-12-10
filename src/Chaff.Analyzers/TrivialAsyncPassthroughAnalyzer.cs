@@ -38,10 +38,18 @@ public sealed class TrivialAsyncPassthroughAnalyzer : DiagnosticAnalyzer
     {
         context.ConfigureGeneratedCodeAnalysis(GeneratedCodeAnalysisFlags.None);
         context.EnableConcurrentExecution();
-        context.RegisterSyntaxNodeAction(AnalyzeMethod, SyntaxKind.MethodDeclaration);
+        context.RegisterCompilationStartAction(start =>
+        {
+            var taskType = start.Compilation.GetTypeByMetadataName("System.Threading.Tasks.Task");
+            var genericTaskType = start.Compilation.GetTypeByMetadataName("System.Threading.Tasks.Task`1");
+            if (taskType is null && genericTaskType is null)
+                return;
+
+            start.RegisterSyntaxNodeAction(c => AnalyzeMethod(c, taskType, genericTaskType), SyntaxKind.MethodDeclaration);
+        });
     }
 
-    private static void AnalyzeMethod(SyntaxNodeAnalysisContext context)
+    private static void AnalyzeMethod(SyntaxNodeAnalysisContext context, INamedTypeSymbol? taskType, INamedTypeSymbol? genericTaskType)
     {
         var method = (MethodDeclarationSyntax)context.Node;
         var asyncKeyword = method.Modifiers.FirstOrDefault(m => m.IsKind(SyntaxKind.AsyncKeyword));
@@ -56,11 +64,6 @@ public sealed class TrivialAsyncPassthroughAnalyzer : DiagnosticAnalyzer
 
         var symbol = context.SemanticModel.GetDeclaredSymbol(method, context.CancellationToken);
         if (symbol is null || (method.AttributeLists.Count > 0 && HasFrameworkAttribute(symbol)))
-            return;
-
-        var taskType = context.Compilation.GetTypeByMetadataName("System.Threading.Tasks.Task");
-        var genericTaskType = context.Compilation.GetTypeByMetadataName("System.Threading.Tasks.Task`1");
-        if (taskType is null && genericTaskType is null)
             return;
 
         var returnType = symbol.ReturnType;
