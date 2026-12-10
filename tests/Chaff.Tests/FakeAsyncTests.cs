@@ -47,6 +47,9 @@ public class FakeAsyncTests
 
             public {|#4:async|} Task StopAsync() => await Task.CompletedTask.ConfigureAwait(false);
 
+            public {|#10:async|} Task NonYieldingOptionsAsync() =>
+                await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.None);
+
             public {|#5:async|} void OnClick(object sender, EventArgs e)
             {
                 Console.WriteLine(sender);
@@ -77,7 +80,8 @@ public class FakeAsyncTests
         Expected(6, "local function 'LocalAsync'"),
         Expected(7, "lambda"),
         Expected(8, "lambda"),
-        Expected(9, "anonymous method")).RunAsync();
+        Expected(9, "anonymous method"),
+        Expected(10, "method 'NonYieldingOptionsAsync'")).RunAsync();
 
     [Fact]
     public Task RealAwaitsIteratorsAndSlop0003Shapes_AreKept() => Test(
@@ -98,6 +102,16 @@ public class FakeAsyncTests
             }
 
             public async Task YieldAsync() => await Task.Yield();
+
+            // ConfigureAwaitOptions.ForceYielding (or non-constant options) genuinely yields.
+            public async Task ForceYieldAsync() =>
+                await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+
+            public async Task CombinedForceYieldAsync() =>
+                await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding | ConfigureAwaitOptions.ContinueOnCapturedContext);
+
+            public async Task DynamicOptionsAsync(ConfigureAwaitOptions options) =>
+                await Task.CompletedTask.ConfigureAwait(options);
 
             // Async iterators: `await Task.CompletedTask` silences CS1998 in a legitimate shape.
             public async IAsyncEnumerable<int> StreamAsync()

@@ -55,12 +55,21 @@ public sealed class FakeAsyncAnalyzer : DiagnosticAnalyzer
             GenericTask = compilation.GetTypeByMetadataName("System.Threading.Tasks.Task`1");
             ValueTask = compilation.GetTypeByMetadataName("System.Threading.Tasks.ValueTask");
             GenericValueTask = compilation.GetTypeByMetadataName("System.Threading.Tasks.ValueTask`1");
+            ConfigureAwaitOptions = compilation.GetTypeByMetadataName("System.Threading.Tasks.ConfigureAwaitOptions");
+            ForceYieldingValue = ConfigureAwaitOptions?.GetMembers("ForceYielding")
+                .OfType<IFieldSymbol>()
+                .FirstOrDefault(f => f.HasConstantValue && f.ConstantValue is not null)
+                ?.ConstantValue is { } value
+                ? System.Convert.ToInt64(value, System.Globalization.CultureInfo.InvariantCulture)
+                : 4L;
         }
 
         public INamedTypeSymbol? Task { get; }
         public INamedTypeSymbol? GenericTask { get; }
         public INamedTypeSymbol? ValueTask { get; }
         public INamedTypeSymbol? GenericValueTask { get; }
+        public INamedTypeSymbol? ConfigureAwaitOptions { get; }
+        public long ForceYieldingValue { get; }
 
         public bool IsTaskOrValueTask(ITypeSymbol? type) =>
             type is not null
@@ -118,7 +127,7 @@ public sealed class FakeAsyncAnalyzer : DiagnosticAnalyzer
                     var operand = Unwrap(awaitExpression.Expression);
                     if (!LooksCompleted(operand))
                         return;
-                    awaits.Add(operand);
+                    awaits.Add(awaitExpression.Expression);
                     break;
             }
         }
@@ -175,8 +184,11 @@ public sealed class FakeAsyncAnalyzer : DiagnosticAnalyzer
         _ => false,
     };
 
-    private static bool IsCompleted(SemanticModel model, ExpressionSyntax operand, TaskTypes types, SyntaxNodeAnalysisContext context)
+    private static bool IsCompleted(SemanticModel model, ExpressionSyntax expression, TaskTypes types, SyntaxNodeAnalysisContext context)
     {
+        if (!TryUnwrapNonYieldingConfigureAwait(model, expression, types, context.CancellationToken, out var operand))
+            return false;
+
         switch (operand)
         {
             case DefaultExpressionSyntax:
@@ -202,6 +214,67 @@ public sealed class FakeAsyncAnalyzer : DiagnosticAnalyzer
                     _ => false,
                 };
         }
+    }
+
+    private static bool TryUnwrapNonYieldingConfigureAwait(
+        SemanticModel model,
+        ExpressionSyntax expression,
+        TaskTypes types,
+        System.Threading.CancellationToken cancellationToken,
+        out ExpressionSyntax operand)
+    {
+        while (true)
+        {
+            switch (expression)
+            {
+                case ParenthesizedExpressionSyntax parenthesized:
+                    expression = parenthesized.Expression;
+                    continue;
+                case InvocationExpressionSyntax
+                {
+                    Expression: MemberAccessExpressionSyntax { Name.Identifier.ValueText: "ConfigureAwait" } configure,
+                } invocation:
+                    if (!IsNonYieldingConfigureAwait(model, invocation, types, cancellationToken))
+                    {
+                        operand = expression;
+                        return false;
+                    }
+
+                    expression = configure.Expression;
+                    continue;
+                default:
+                    operand = expression;
+                    return true;
+            }
+        }
+    }
+
+    // ConfigureAwait(bool) never forces a yield; ConfigureAwait(ConfigureAwaitOptions) yields when ForceYielding is set
+    // or when the options value is not a compile-time constant that proves ForceYielding is absent.
+    private static bool IsNonYieldingConfigureAwait(
+        SemanticModel model,
+        InvocationExpressionSyntax invocation,
+        TaskTypes types,
+        System.Threading.CancellationToken cancellationToken)
+    {
+        if (invocation.ArgumentList.Arguments.Count != 1
+            || model.GetSymbolInfo(invocation, cancellationToken).Symbol is not IMethodSymbol { Parameters.Length: 1 } method)
+            return false;
+
+        var parameterType = method.Parameters[0].Type;
+        if (parameterType.SpecialType == SpecialType.System_Boolean)
+            return true;
+
+        if (types.ConfigureAwaitOptions is null
+            || !SymbolEqualityComparer.Default.Equals(parameterType, types.ConfigureAwaitOptions))
+            return false;
+
+        var constant = model.GetConstantValue(invocation.ArgumentList.Arguments[0].Expression, cancellationToken);
+        if (!constant.HasValue || constant.Value is null)
+            return false;
+
+        var flags = System.Convert.ToInt64(constant.Value, System.Globalization.CultureInfo.InvariantCulture);
+        return (flags & types.ForceYieldingValue) == 0;
     }
 
     /// <summary>SLOP0003 already reports a method whose whole body is one await of exactly its Task return type.</summary>
