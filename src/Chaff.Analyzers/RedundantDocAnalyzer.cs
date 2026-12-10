@@ -139,6 +139,11 @@ public sealed class RedundantDocAnalyzer : DiagnosticAnalyzer
     {
         private readonly DocWordCache _cache;
 
+        // Types whose display strings are identifiers too, and with IsSource a source of known words. A display string
+        // is built only when a word or compound is not found elsewhere.
+        private readonly List<(ITypeSymbol Type, bool IsSource)> _types = new();
+        private readonly List<string?> _displays = new();
+
         public KnownWords(DocWordCache cache) => _cache = cache;
 
         /// <summary>Filler stems for the symbol's kind and type ("method", "true"), on top of <see cref="WordTokenizer.IsFiller"/>.</summary>
@@ -149,11 +154,6 @@ public sealed class RedundantDocAnalyzer : DiagnosticAnalyzer
 
         /// <summary>Identifiers a compound word in the prose may come from.</summary>
         public List<string> RawIdentifiers { get; } = new();
-
-        // Types whose display strings are identifiers too, and with IsSource a source of known words. A display string
-        // is built only when a word or compound is not found elsewhere.
-        private readonly List<(ITypeSymbol Type, bool IsSource)> _types = new();
-        private readonly List<string?> _displays = new();
 
         public void AddType(ITypeSymbol type, bool isSource)
         {
