@@ -16,18 +16,21 @@ internal static class WordTokenizer
     private static readonly Regex CompoundIdentifierPattern = new(@"\b(?:[A-Za-z][a-z0-9]*[A-Z][A-Za-z0-9]*|[A-Z]{2,}[a-z][A-Za-z0-9]*)\b", Options);
     private static readonly Regex RouteOrUrlPattern = new(@"https?://\S+|(?:^|[\s(`""'\[])/[A-Za-z0-9_{}~-]+|(?:^|[^&])#[A-Za-z0-9_-]+", Options | RegexOptions.IgnoreCase);
 
-    public static readonly ImmutableHashSet<string> BaseFillerWords = ImmutableHashSet.CreateRange(new[]
+    private static readonly HashSet<string> BaseFillerWords = new(new[]
     {
         "a", "an", "the", "this", "that", "of", "for", "to", "in", "on", "by", "with", "from", "as", "at",
         "and", "is", "are", "be", "was", "it", "its", "which", "whether", "indicating",
         "get", "set", "return", "represent", "initialize", "create",
         "used", "given", "specified",
-    }.Select(Stem));
+    }.Select(Stem), StringComparer.Ordinal);
 
     public static readonly ImmutableHashSet<string> BoolFillerWords = ImmutableHashSet.CreateRange(new[]
     {
         "true", "false", "if", "else", "otherwise",
     }.Select(Stem));
+
+    /// <summary>True for the stem of a word every doc or comment may use without saying anything.</summary>
+    public static bool IsFiller(string stem) => BaseFillerWords.Contains(stem);
 
     public static string NormalizeText(string text)
     {
