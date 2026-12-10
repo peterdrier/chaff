@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Immutable;
 using System.Linq;
 using Microsoft.CodeAnalysis;
@@ -20,7 +21,16 @@ public sealed class TrivialAsyncPassthroughAnalyzer : DiagnosticAnalyzer
         defaultSeverity: DiagnosticSeverity.Info,
         isEnabledByDefault: true,
         helpLinkUri: HelpLinks.For(DiagnosticId),
-        description: "An async method whose entire body is a single await with no using, try/catch/finally, lock, or prior statements adds a state machine for little benefit. There is deliberately no code fix: dropping async/await changes when exceptions surface (a synchronous throw in the callee escapes directly instead of inside the returned Task) and drops the method from async stack traces, so review each site by hand.");
+        description: "An async method whose entire body is a single await with no using, try/catch/finally, lock, or prior statements adds a state machine for little benefit. Test, setup, teardown and benchmark methods are skipped. There is deliberately no code fix: dropping async/await changes when exceptions surface (a synchronous throw in the callee escapes directly instead of inside the returned Task) and drops the method from async stack traces, so review each site by hand.");
+
+    // A framework calls these, and a test reads best as the awaited call it makes; the state machine costs nothing there.
+    private static readonly ImmutableHashSet<string> FrameworkAttributes = ImmutableHashSet.Create(
+        StringComparer.Ordinal,
+        "FactAttribute", "TheoryAttribute", "TestAttribute", "TestCaseAttribute", "TestCaseSourceAttribute",
+        "TestMethodAttribute", "SetUpAttribute", "TearDownAttribute", "OneTimeSetUpAttribute", "OneTimeTearDownAttribute",
+        "TestInitializeAttribute", "TestCleanupAttribute", "ClassInitializeAttribute", "ClassCleanupAttribute",
+        "BenchmarkAttribute", "GlobalSetupAttribute", "GlobalCleanupAttribute", "IterationSetupAttribute",
+        "IterationCleanupAttribute", "ArgumentsAttribute", "MethodDataSourceAttribute");
 
     public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; } = ImmutableArray.Create(Rule);
 
@@ -45,7 +55,7 @@ public sealed class TrivialAsyncPassthroughAnalyzer : DiagnosticAnalyzer
             return;
 
         var symbol = context.SemanticModel.GetDeclaredSymbol(method, context.CancellationToken);
-        if (symbol is null)
+        if (symbol is null || (method.AttributeLists.Count > 0 && HasFrameworkAttribute(symbol)))
             return;
 
         var taskType = context.Compilation.GetTypeByMetadataName("System.Threading.Tasks.Task");
@@ -76,6 +86,20 @@ public sealed class TrivialAsyncPassthroughAnalyzer : DiagnosticAnalyzer
             return;
 
         context.ReportDiagnostic(Diagnostic.Create(Rule, asyncKeyword.GetLocation(), symbol.Name));
+    }
+
+    private static bool HasFrameworkAttribute(IMethodSymbol method)
+    {
+        foreach (var attribute in method.GetAttributes())
+        {
+            for (var current = attribute.AttributeClass; current is not null; current = current.BaseType)
+            {
+                if (FrameworkAttributes.Contains(current.Name))
+                    return true;
+            }
+        }
+
+        return false;
     }
 
     internal static bool TryGetSingleAwait(

@@ -25,7 +25,7 @@ public sealed class JoinedCauseMessageAnalyzer : DiagnosticAnalyzer
         helpLinkUri: HelpLinks.For(DiagnosticId),
         description: "Exception and error log messages that say 'invalid or expired' or 'not found or unauthorized' hide which check actually failed.");
 
-    private const string FailureTerm = @"(?:invalid|expired|missing|not\s+found|unauthorized|forbidden|disabled|closed|corrupt(?:ed)?|unknown|failed)";
+    private const string FailureTerm = @"(?:invalid|expired|missing|not\s+found|unauthorized|forbidden|disabled|closed|corrupt(?:ed)?|unknown|failed|malformed|revoked|denied|does\s+not\s+exist)";
 
     private static readonly Regex JoinedCause = new(
         $@"\b{FailureTerm}\s+or\s+(?:(?:is|was|has|been|already)\s+)?{FailureTerm}\b",

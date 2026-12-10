@@ -5,7 +5,11 @@ Packs Chaff and proves the .nupkg works in a fresh consumer solution.
 .DESCRIPTION
 Builds a two-project consumer that references the packed Chaff package (not the projects) with the SDK
 that `dotnet --version` resolves in the repo root, then checks that:
+- the package ships buildTransitive/Chaff.props and its preset .globalconfig files;
 - every rule reports from the installed package, with SLOP0013 and SLOP0014 opted in through .editorconfig;
+- <ChaffPreset>warn</ChaffPreset> raises SLOP0001-SLOP0012 to warning and leaves SLOP0013 and SLOP0014 off;
+- <ChaffPreset>strict</ChaffPreset> raises every rule to warning, and .editorconfig still overrides it;
+- an unknown <ChaffPreset> fails the build with CHAFF001;
 - generated files stay quiet;
 - no analyzer throws (AD0001) or fails to load (CS8032, CS8033, CS9057);
 - `dotnet format analyzers` loads the package's code fix and rewrites the eligible SLOP0002 summary to
@@ -55,14 +59,19 @@ function Read-Sarif([string] $path) {
         if ($result.PSObject.Properties['locations'] -and $result.locations) {
             $file = [IO.Path]::GetFileName(([Uri] $result.locations[0].physicalLocation.artifactLocation.uri).LocalPath)
         }
-        [pscustomobject] @{ Id = $result.ruleId; File = $file }
+        # SARIF's default level is warning.
+        $level = 'warning'
+        if ($result.PSObject.Properties['level']) {
+            $level = $result.level
+        }
+        [pscustomobject] @{ Id = $result.ruleId; File = $file; Level = $level }
     }
 }
 
 function Build-Consumer([string] $consumer) {
     # ReportAnalyzer's per-assembly timings only reach detailed verbosity, so they go to a file log.
     $log = Join-Path $consumer 'build.log'
-    Invoke-Dotnet build (Join-Path $consumer 'App/App.csproj') '-nologo' '-tl:off' '-p:ReportAnalyzer=true' '-fl' "-flp:logfile=$log;verbosity=detailed" | Out-Null
+    Invoke-Dotnet build (Join-Path $consumer 'App/App.csproj') '-nologo' '-tl:off' '--no-incremental' '-p:ReportAnalyzer=true' '-fl' "-flp:logfile=$log;verbosity=detailed" | Out-Null
     $output = Get-Content -LiteralPath $log
     $broken = @($output | Where-Object { $_ -match '\b(AD0001|CS8032|CS8033|CS9057)\b' })
     Assert-True ($broken.Count -eq 0) "analyzers threw or failed to load:`n$($broken -join "`n")"
@@ -107,6 +116,9 @@ try {
         Assert-True ($entries -contains "analyzers/dotnet/cs/$assembly") "the package has no analyzers/dotnet/cs/$assembly."
     }
     Assert-True (@($entries | Where-Object { $_ -like 'lib/*' }).Count -eq 0) 'the package ships a lib/ folder.'
+    foreach ($file in 'Chaff.props', 'config/warn.globalconfig', 'config/strict.globalconfig', 'config/error.globalconfig') {
+        Assert-True ($entries -contains "buildTransitive/$file") "the package has no buildTransitive/$file."
+    }
 
     # The consumer pins the same SDK, restores Chaff only from the local feed, and uses its own package folder,
     # so a same-version package from nuget.org or an earlier run cannot stand in for this build.
@@ -227,6 +239,41 @@ public sealed class {NAME}
     Assert-True ($missing.Count -eq 0) "expected diagnostics did not fire: $($missing -join ', ')"
     $stray = @($reported | Where-Object { @('PositiveExamples.cs', 'Partial.Other.cs', 'Legacy.cs', 'Contracts.cs') -notcontains $_.File })
     Assert-True ($stray.Count -eq 0) "diagnostics fired in quiet or generated files: $(($stray | ForEach-Object { "$($_.Id) $($_.File)" }) -join ', ')"
+
+    # Presets: ChaffPreset is set in the project body, which NuGet imports Chaff.props before, and no .editorconfig sets a severity.
+    # Contracts.cs belongs to Abstractions, which has no preset.
+    $appProject = Join-Path $consumer 'App/App.csproj'
+    $appProjectText = [IO.File]::ReadAllText($appProject)
+    $editorConfig = Join-Path $consumer '.editorconfig'
+    # On Linux, dotfiles carry the Hidden attribute, so Remove-Item fails without -Force.
+    [IO.File]::Delete($editorConfig)
+
+    function Set-Preset([string] $preset) {
+        Write-Utf8 $appProject $appProjectText.Replace('<ItemGroup>', "<PropertyGroup><ChaffPreset>$preset</ChaffPreset></PropertyGroup>`n  <ItemGroup>")
+    }
+
+    function Assert-Preset([string] $preset, [string[]] $ids) {
+        Set-Preset $preset
+        $results = @(Build-Consumer $consumer | Where-Object { $_.File -ne 'Contracts.cs' })
+        $actual = @($results | ForEach-Object { $_.Id } | Sort-Object -Unique)
+        Assert-True (($actual -join ', ') -eq ($ids -join ', ')) "ChaffPreset $preset reported $($actual -join ', '); expected $($ids -join ', ')."
+        $belowWarning = @($results | Where-Object { $_.Level -ne 'warning' } | ForEach-Object { "$($_.Id) ($($_.Level))" })
+        Assert-True ($belowWarning.Count -eq 0) "ChaffPreset $preset did not raise to warning: $($belowWarning -join ', ')"
+    }
+
+    $defaultOn = @(1..12 | ForEach-Object { 'SLOP{0:D4}' -f $_ })
+    Assert-Preset 'warn' $defaultOn
+    Write-Utf8 $editorConfig "root = true`n`n[*.cs]`ndotnet_diagnostic.SLOP0012.severity = none`n"
+    Assert-Preset 'Strict' (@($defaultOn | Where-Object { $_ -ne 'SLOP0012' }) + 'SLOP0013', 'SLOP0014')
+
+    Set-Preset 'bogus'
+    $bogus = & dotnet build $appProject '-nologo' '-tl:off'
+    $bogusExit = $LASTEXITCODE
+    Assert-True ($bogusExit -ne 0 -and @($bogus | Where-Object { $_ -match "CHAFF001.*'bogus'" }).Count -gt 0) `
+        "ChaffPreset bogus did not fail the build with CHAFF001:`n$($bogus -join "`n")"
+
+    Write-Utf8 $appProject $appProjectText
+    Copy-Item -LiteralPath (Join-Path $repo 'tests/Chaff.Dogfood/.editorconfig') -Destination $consumer -Force
 
     $positive = Join-Path $consumer 'App/PositiveExamples.cs'
     $expectedPositive = [regex]::Replace([IO.File]::ReadAllText($positive),

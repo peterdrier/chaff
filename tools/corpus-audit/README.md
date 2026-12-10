@@ -50,3 +50,13 @@ Findings are deduplicated across target frameworks and linked files. Findings su
 Optional fields: `sdk` (pin global.json's SDK when the repo asks for one that isn't installed), `buildArgs` (extra MSBuild arguments), `notes`.
 
 Every entry must restore and build on a stock Windows machine with the .NET 10 and 11 SDKs. To add or bump a repo, pin the commit from `git ls-remote <url> HEAD`, run `--repos <name>`, and keep the entry only if it reports `ok`.
+
+### AI-assisted corpus
+
+`corpus-ai.json` is a second manifest, in the same format, of recent (2025–2026) repos written with coding agents: each has a `CLAUDE.md`, `AGENTS.md`, `.claude/` or `.github/copilot-instructions.md`. `corpus.json` measures false positives on mature, mostly hand-written code; `corpus-ai.json` measures recall on the code Chaff targets, and is where to look for slop no rule catches yet.
+
+```bash
+dotnet run --project tools/corpus-audit -c Release -- --manifest tools/corpus-audit/corpus-ai.json --include-opt-in --out-dir artifacts/corpus-ai-baseline
+```
+
+Compare per-100-KLOC rates with the `corpus.json` run, not totals. PerformanceMonitor is about half the AI corpus's lines, so check the repo × rule table before trusting a pooled rate.

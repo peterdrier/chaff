@@ -40,7 +40,9 @@ public sealed class TestBranchDispatchAnalyzer : DiagnosticAnalyzer
         "TestCaseAttribute",
         "TestCaseSourceAttribute",
         "DataRowAttribute",
-        "DynamicDataAttribute");
+        "DynamicDataAttribute",
+        "ArgumentsAttribute",
+        "MethodDataSourceAttribute");
 
     public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; } = ImmutableArray.Create(Rule);
 
@@ -77,8 +79,11 @@ public sealed class TestBranchDispatchAnalyzer : DiagnosticAnalyzer
         // One report per method, at its first dispatch. A real dispatch outranks a value lookup or an expected-value
         // switch, since splitting the test is then the advice that matters.
         (SyntaxToken Keyword, IParameterSymbol Parameter, string Advice, int Rank)? best = null;
-        void Consider(SyntaxToken keyword, IParameterSymbol parameter, string advice)
+        void Consider(SyntaxToken keyword, IParameterSymbol parameter, string? advice)
         {
+            if (advice is null)
+                return;
+
             var rank = advice == SplitAdvice ? 0 : 1;
             if (best is null || rank < best.Value.Rank)
                 best = (keyword, parameter, advice, rank);
@@ -113,18 +118,57 @@ public sealed class TestBranchDispatchAnalyzer : DiagnosticAnalyzer
             context.ReportDiagnostic(Diagnostic.Create(Rule, found.Keyword.GetLocation(), symbol.Name, found.Parameter.Name, found.Advice));
     }
 
-    private static string SwitchExpressionAdvice(SemanticModel model, SwitchExpressionSyntax switchExpr, System.Threading.CancellationToken ct)
+    /// <summary>The advice for a switch expression, or null when it only builds the fixture or input for each row.</summary>
+    private static string? SwitchExpressionAdvice(SemanticModel model, SwitchExpressionSyntax switchExpr, System.Threading.CancellationToken ct)
     {
         if (IsAssertionArgument(switchExpr))
             return ExpectedValueAdvice;
 
+        var plain = true;
         foreach (var arm in switchExpr.Arms)
         {
-            if (!IsPlainValue(model, arm.Expression, ct))
+            if (IsPlainValue(model, arm.Expression, ct))
+                continue;
+            if (!IsConstructionLike(arm.Expression))
                 return SplitAdvice;
+            plain = false;
         }
 
-        return ValueLookupAdvice;
+        return plain ? ValueLookupAdvice : null;
+    }
+
+    /// <summary>
+    /// An object the row's arrange step needs: <c>new T { ... }</c>, <c>new() { ... }</c>, an anonymous object, a
+    /// <c>with</c> copy, a field or property, a conditional of those, or a fluent chain rooted at <c>new</c>.
+    /// Building different inputs is what a data row is for; it doesn't dispatch to different steps.
+    /// </summary>
+    private static bool IsConstructionLike(ExpressionSyntax expression)
+    {
+        while (true)
+        {
+            switch (expression)
+            {
+                case ParenthesizedExpressionSyntax paren:
+                    expression = paren.Expression;
+                    continue;
+                case CastExpressionSyntax cast:
+                    expression = cast.Expression;
+                    continue;
+                case BaseObjectCreationExpressionSyntax or AnonymousObjectCreationExpressionSyntax or WithExpressionSyntax
+                    or IdentifierNameSyntax or MemberAccessExpressionSyntax:
+                    return true;
+                case ConditionalExpressionSyntax conditional:
+                    return IsConstructionLike(conditional.WhenTrue) && IsConstructionLike(conditional.WhenFalse);
+                case InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax member }:
+                    // new Builder().WithName("x").Build()
+                    expression = member.Expression;
+                    while (expression is InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax inner })
+                        expression = inner.Expression;
+                    return UnwrapParens(expression) is BaseObjectCreationExpressionSyntax;
+                default:
+                    return false;
+            }
+        }
     }
 
     /// <summary><c>x.Should().Be(p switch { ... })</c> or <c>Assert.Equal(p switch { ... }, x)</c>.</summary>

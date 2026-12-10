@@ -139,6 +139,85 @@ public class RestatingCommentTests
     }
 
     [Fact]
+    public Task OneTokenLabelsAndNotation_AreKept()
+    {
+        const string source = """
+            using System;
+
+            public class PetaPoco { }
+
+            public class Mapper
+            {
+                public void Map(int[] items, int index, int count, int total, string state, string next)
+                {
+                    // PetaPoco
+                    var petaPoco = new PetaPoco();
+
+                    // XmlAttribute
+                    var xmlAttribute = ReadXmlAttribute();
+
+                    // count == total
+                    Check(count == total);
+
+                    // items[index]
+                    var item = items[index];
+
+                    // state -> next
+                    Move(state, next);
+
+                    // floor(index / 2)
+                    var half = Math.Floor(index / 2.0);
+
+                    // index + count
+                    Check(index + count > total);
+
+                    {|SLOP0006:// Move state to next|}
+                    Move(state, next);
+                }
+
+                private string ReadXmlAttribute() => "";
+                private void Check(bool value) { }
+                private void Move(string state, string next) { }
+            }
+            """;
+        return Test(source).RunAsync();
+    }
+
+    [Fact]
+    public Task DividersFramingLicensesOrDiagrams_AreKept()
+    {
+        const string source = """
+            // ----------------------------------------
+            // Copyright (c) Example. All rights reserved.
+            // ----------------------------------------
+
+            /* ==========================================
+             * Licensed under the MIT License.
+             */
+            // ==========================================
+
+            {|SLOP0006:// ----------------------------------------|}
+
+            // Copyright (c) Example, in a separate block.
+            public class StateDiagram
+            {
+                // -------------------------
+                // | State   | Trigger      |
+                // -------------------------
+                // | Idle    | Start        |
+                // +------------------------+
+                public void Fire() { }
+
+                {|SLOP0006:// =========================|}
+                // Triggers
+                {|SLOP0006:// =========================|}
+                public void Start() { }
+            }
+            """;
+        return Test(source).RunAsync();
+    }
+
+    [Fact]
     public void Regions_AreOffByDefault()
     {
         // Many teams use regions on purpose: SLOP0013 reports nothing until a repo turns it on.

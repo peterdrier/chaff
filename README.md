@@ -22,6 +22,23 @@ dotnet add package Chaff
 
 Chaff is a development dependency (`PrivateAssets="all"`): it runs at build time and ships nothing with your code.
 
+`dotnet build` hides `Info` diagnostics, so by default Chaff shows up only in the IDE. To put it in the build output an agent reads, set one property in the project or `Directory.Build.props`:
+
+```xml
+<PropertyGroup>
+  <ChaffPreset>warn</ChaffPreset>
+</PropertyGroup>
+```
+
+| `ChaffPreset` | Effect |
+|---|---|
+| `default` or unset | SLOP0001–SLOP0012 at `suggestion`; SLOP0013 and SLOP0014 off |
+| `warn` | SLOP0001–SLOP0012 at `warning`; SLOP0013 and SLOP0014 off |
+| `strict` | Every rule, including SLOP0013 and SLOP0014, at `warning` |
+| `error` | SLOP0001–SLOP0012 at `error`; SLOP0013 and SLOP0014 off |
+
+A preset is a `.globalconfig` at `global_level = -100`, so any `.editorconfig` or `.globalconfig` severity in your repository overrides it. An unknown value fails the build with `CHAFF001`.
+
 ## Rules
 
 | ID | Category | Code fix | What it flags |
@@ -84,6 +101,6 @@ dotnet pack src/Chaff.CodeFixes -c Release -o artifacts
 pwsh scripts/verify-package.ps1 -TargetFramework net10.0
 ```
 
-`verify-package.ps1` (PowerShell 7 or Windows PowerShell 5.1) packs Chaff, installs the `.nupkg` in a throwaway consumer on the current SDK, and checks the rules, generated-code silence, and the `dotnet format` fix. CI runs it on SDK 8.0.1xx (Roslyn 4.8), 9.0.1xx, and 10.0.
+`verify-package.ps1` (PowerShell 7 or Windows PowerShell 5.1) packs Chaff, installs the `.nupkg` in a throwaway consumer on the current SDK, and checks the rules, the `ChaffPreset` presets, generated-code silence, and the `dotnet format` fix. CI runs it on SDK 8.0.1xx (Roslyn 4.8), 9.0.1xx, and 10.0.
 
 The package version lives in `Directory.Build.props`. Contributor rules, including the autofix policy, are in [CLAUDE.md](https://github.com/peterdrier/chaff/blob/main/CLAUDE.md).

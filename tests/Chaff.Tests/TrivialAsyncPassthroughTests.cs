@@ -33,6 +33,52 @@ public class TrivialAsyncPassthroughTests
         """).RunAsync();
 
     [Fact]
+    public Task TestSetupAndBenchmarkMethods_AreKept() => Test(
+        """
+        using System;
+        using System.Threading.Tasks;
+
+        public class FactAttribute : Attribute { }
+        public class CustomFactAttribute : FactAttribute { }
+        public class SetUpAttribute : Attribute { }
+        public class TestCleanupAttribute : Attribute { }
+        public class BenchmarkAttribute : Attribute { }
+        public class GlobalSetupAttribute : Attribute { }
+        public class ArgumentsAttribute : Attribute { }
+        public class ObsoleteMarkerAttribute : Attribute { }
+
+        public class ClientTests
+        {
+            private Task PingAsync() => Task.CompletedTask;
+            private Task<int> CountAsync() => Task.FromResult(1);
+
+            [Fact]
+            public async Task Ping() => await PingAsync();
+
+            [CustomFact]
+            public async Task PingCustom() => await PingAsync();
+
+            [SetUp]
+            public async Task SetUp() => await PingAsync();
+
+            [TestCleanup]
+            public async Task Cleanup() => await PingAsync();
+
+            [Benchmark]
+            public async Task<int> Count() => await CountAsync();
+
+            [GlobalSetup]
+            public async Task Global() => await PingAsync();
+
+            [Arguments]
+            public async Task TUnitCase() => await PingAsync();
+
+            [ObsoleteMarker]
+            public [|async|] Task Helper() => await PingAsync();
+        }
+        """).RunAsync();
+
+    [Fact]
     public Task NonTrivialOrMismatchedAsyncMethods_AreKept()
     {
         const string source = """
