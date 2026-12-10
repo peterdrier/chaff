@@ -245,7 +245,8 @@ public sealed class {NAME}
     $appProject = Join-Path $consumer 'App/App.csproj'
     $appProjectText = [IO.File]::ReadAllText($appProject)
     $editorConfig = Join-Path $consumer '.editorconfig'
-    Remove-Item -LiteralPath $editorConfig
+    # On Linux, dotfiles carry the Hidden attribute, so Remove-Item fails without -Force.
+    [IO.File]::Delete($editorConfig)
 
     function Set-Preset([string] $preset) {
         Write-Utf8 $appProject $appProjectText.Replace('<ItemGroup>', "<PropertyGroup><ChaffPreset>$preset</ChaffPreset></PropertyGroup>`n  <ItemGroup>")
