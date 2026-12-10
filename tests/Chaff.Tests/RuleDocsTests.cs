@@ -1,3 +1,4 @@
+using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CodeFixes;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Xunit;
@@ -10,18 +11,16 @@ public class RuleDocsTests
     public static TheoryData<string, string?> Descriptors()
     {
         var data = new TheoryData<string, string?>();
-        foreach (var type in typeof(RedundantDocAnalyzer).Assembly.GetTypes())
-        {
-            if (type.IsAbstract || !typeof(DiagnosticAnalyzer).IsAssignableFrom(type))
-                continue;
-
-            var analyzer = (DiagnosticAnalyzer)Activator.CreateInstance(type)!;
-            foreach (var descriptor in analyzer.SupportedDiagnostics)
-                data.Add(descriptor.Id, descriptor.HelpLinkUri);
-        }
+        foreach (var descriptor in AllDescriptors())
+            data.Add(descriptor.Id, descriptor.HelpLinkUri);
 
         return data;
     }
+
+    internal static IEnumerable<DiagnosticDescriptor> AllDescriptors() =>
+        typeof(RedundantDocAnalyzer).Assembly.GetTypes()
+            .Where(type => !type.IsAbstract && typeof(DiagnosticAnalyzer).IsAssignableFrom(type))
+            .SelectMany(type => ((DiagnosticAnalyzer)Activator.CreateInstance(type)!).SupportedDiagnostics);
 
     [Theory]
     [MemberData(nameof(Descriptors))]

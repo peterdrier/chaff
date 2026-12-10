@@ -27,6 +27,7 @@ Every rule needs all of these, in the same change:
 3. A row in `README.md`'s rule table.
 4. An entry in `src/Chaff.Analyzers/AnalyzerReleases.Unshipped.md` for a new ID or a changed category or severity.
 5. Tests in `tests/Chaff.Tests`: true positives, the false-positive shapes you know about, and for a fixer, the exact fixed output. Real-world false positives become regression tests.
+6. A line in each `ChaffPreset` file under `src/Chaff.CodeFixes/buildTransitive/config/`: `strict` always, `warn` and `error` when the rule is on by default. `PresetTests` fails without it.
 
 New IDs take the next free number. Never reuse or renumber an ID.
 
