@@ -14,7 +14,6 @@ public sealed class NameLengthAnalyzer : DiagnosticAnalyzer
 
     public const int DefaultMaxMethodWords = 6;
     public const int DefaultMaxTestWords = 10;
-    public const int MaxTestParts = 3;
 
     private static readonly DiagnosticDescriptor Rule = new(
         DiagnosticId,
@@ -25,7 +24,7 @@ public sealed class NameLengthAnalyzer : DiagnosticAnalyzer
         isEnabledByDefault: true,
         helpLinkUri: HelpLinks.For(DiagnosticId),
         description: "Ordinary methods should have at most 6 words (excluding Async) and no 'And' followed by a verb (LogAndVeto, not GetDateAndTime); " +
-            "test methods should have at most 10 words after the first underscore segment (the method under test), at most 3 underscore-separated PascalCase parts, and no 'And' after the first part.");
+            "test methods should have at most 10 words, not counting the method under test in a Method_Scenario_Expected name, and no 'And' followed by a verb.");
 
     // Closed list: 'And' joins two actions only when an action verb follows it.
     private static readonly ImmutableHashSet<string> Verbs = ImmutableHashSet.Create(
@@ -33,12 +32,20 @@ public sealed class NameLengthAnalyzer : DiagnosticAnalyzer
         "Get", "Set", "Create", "Add", "Save", "Update", "Delete", "Send", "Log", "Validate", "Map", "Mark", "Store",
         "Filter", "Load", "Build", "Write", "Apply", "Remove", "Check", "Veto", "Publish", "Process", "Calculate",
         "Read", "Insert", "Fetch", "Find", "Notify", "Flush", "Clear", "Reset", "Return", "Throw", "Run", "Execute",
-        "Start", "Stop", "Close", "Open", "Parse", "Convert", "Format", "Register", "Commit", "Retry", "Wait", "Merge",
+        "Start", "Stop", "Close", "Open", "Parse", "Convert", "Format", "Register", "Commit", "Wait", "Merge",
         "Sort", "Persist", "Dispatch", "Emit", "Raise", "Handle", "Assign", "Attach", "Detach", "Initialize", "Refresh",
         "Reload", "Sync", "Upload", "Download", "Import", "Export", "Generate", "Render", "Verify", "Ensure", "Cancel",
         "Approve", "Reject", "Submit", "Enqueue", "Dequeue", "Invoke", "Compute", "Configure", "Dispose", "Release",
-        "Acquire", "Replace", "Append", "Collect", "Schedule", "Notify", "Queue", "Wrap", "Unwrap", "Encrypt", "Decrypt",
+        "Acquire", "Replace", "Append", "Collect", "Schedule", "Queue", "Wrap", "Unwrap", "Encrypt", "Decrypt",
         "Serialize", "Deserialize", "Compress", "Decompress", "Hash", "Sign", "Resolve", "Refund", "Charge", "Pay");
+
+    // Test names read as sentences (Load_Valid_ReturnsAndLogs, saves_and_returns_id): any case, and third-person forms.
+    private static readonly ImmutableHashSet<string> TestVerbs = Verbs.Concat(new[]
+    {
+        "Returns", "Throws", "Saves", "Calls", "Updates", "Creates", "Sets", "Sends", "Logs", "Clears", "Adds",
+        "Removes", "Deletes", "Writes", "Reads", "Checks", "Fails", "Skips", "Ignores", "Uses", "Applies", "Handles",
+        "Parses", "Converts", "Formats", "Publishes", "Emits", "Raises", "Validates", "Verifies", "Ensures", "Cancels",
+    }).ToImmutableHashSet(StringComparer.OrdinalIgnoreCase);
 
     private static readonly ImmutableHashSet<string> TestAttributes = ImmutableHashSet.Create(
         StringComparer.Ordinal,
@@ -164,29 +171,26 @@ public sealed class NameLengthAnalyzer : DiagnosticAnalyzer
 
     private static string? TestProblem(string name, int maxWords)
     {
+        // In Method_Scenario_Expected the first segment names the method under test: not the test's own wording.
+        // Any other shape (snake_case, a lowercase sentence, four or more parts) is one sequence of words.
         var parts = name.Split('_');
-        if (parts.Any(p => p.Length > 0 && char.IsLower(p[0])))
-            return "has a lowercase sentence segment";
+        var skipsMethodUnderTest = parts.Length is 2 or 3 && parts.All(p => p.Length > 0 && char.IsUpper(p[0]));
+        var words = Words(skipsMethodUnderTest ? name.Substring(parts[0].Length + 1) : name);
 
-        if (parts.Length > MaxTestParts)
-            return $"has {parts.Length} underscore parts (max {MaxTestParts})";
-
-        var count = 0;
-        for (var i = 0; i < parts.Length; i++)
+        // 'And' is judged after the first segment only: that segment names the method or the subject under test.
+        var sentence = parts.Length > 1 ? Words(name.Substring(parts[0].Length + 1)) : new List<string>();
+        for (var i = 0; i + 1 < sentence.Count; i++)
         {
-            var words = Words(parts[i]);
-            if (i > 0 && words.Contains("And", StringComparer.Ordinal))
-                return "contains 'And'";
-
-            // By the Method_Scenario_Expected convention the first segment names the method under test.
-            if (i > 0 || parts.Length == 1)
-                count += words.Count(w => !string.Equals(w, "Async", StringComparison.Ordinal));
+            if (string.Equals(sentence[i], "And", StringComparison.OrdinalIgnoreCase) && TestVerbs.Contains(sentence[i + 1]))
+                return $"joins two actions with '{sentence[i]}{(char.IsUpper(sentence[i][0]) ? "" : "_")}{sentence[i + 1]}'";
         }
 
+        var count = words.Count(w => !string.Equals(w, "Async", StringComparison.Ordinal)
+            && !string.Equals(w, "And", StringComparison.OrdinalIgnoreCase));
         if (count <= maxWords)
             return null;
 
-        return parts.Length > 1
+        return skipsMethodUnderTest
             ? $"has {count} words after the method-under-test segment (max {maxWords})"
             : $"has {count} words (max {maxWords})";
     }

@@ -33,6 +33,11 @@ public class JoinedCauseMessageTests
                 logger.LogError([|"Session is missing or closed"|]);
                 logger.LogWarning([|"Account is disabled or forbidden"|]);
                 logger.LogCritical([|"Config file is unknown or corrupt"|]);
+                _ = new FormatException([|"Token is malformed or expired"|]);
+                _ = new UnauthorizedAccessException([|"Key was revoked or invalid"|]);
+                logger.LogError([|"Access denied or forbidden"|]);
+                logger.LogWarning([|"Tenant not found or does not exist"|]);
+                _ = new InvalidOperationException([|"Queue does not exist or is disabled"|]);
             }
         }
         """).RunAsync();
@@ -48,6 +53,11 @@ public class JoinedCauseMessageTests
                 _ = new ArgumentException("Provide either email or phone.");
                 logger.LogError("Failed to parse token signature.");
                 logger.LogInformation("Token was invalid or expired; refreshing.");
+                _ = new FormatException("Header is malformed.");
+                _ = new UnauthorizedAccessException("Access denied for role admin or owner.");
+                _ = new InvalidOperationException("Key was revoked; create a new one or contact support.");
+                logger.LogError("File does not exist or is empty");
+                logger.LogError("Permission denied or not requested yet");
                 return "Token is invalid or expired.";
             }
         }

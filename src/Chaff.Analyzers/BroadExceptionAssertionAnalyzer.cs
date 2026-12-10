@@ -22,7 +22,8 @@ public sealed class BroadExceptionAssertionAnalyzer : DiagnosticAnalyzer
         isEnabledByDefault: true,
         helpLinkUri: HelpLinks.For(DiagnosticId),
         description: "Checking only that a broad BCL exception type was thrown passes for unrelated failures; capture the exception or chain a message/predicate assertion. " +
-            "When the test itself injects an exception of that type (Throws, ThrowsAsync, Task.FromException), the message suggests asserting it is that same instance.");
+            "When the test itself injects an exception of that type (Throws, ThrowsAsync, Task.FromException), the message suggests asserting it is that same instance. " +
+            "A test that injects only the type, through a stub's Throws<T>(), has nothing more to check and is not reported. .WithMessage(\"*\") checks nothing.");
 
     private const string GeneralAdvice = "assert on the exception message, parameter name, or inner exception as well";
     private const string InjectedAdvice = "this test injects that exception, so assert it is the same instance (.Which.Should().BeSameAs(injected)) or check its message (.WithMessage(...))";
@@ -34,7 +35,10 @@ public sealed class BroadExceptionAssertionAnalyzer : DiagnosticAnalyzer
         "ThrowsForAnyArgs",
         "ThrowsAsyncForAnyArgs",
         "FromException",
-        "SetException");
+        "SetException",
+        "FirstThrow",
+        "ThenThrow",
+        "ThenKeepThrowing");
 
     private static readonly ImmutableHashSet<string> BroadExceptions = ImmutableHashSet.Create(
         StringComparer.Ordinal,
@@ -109,7 +113,7 @@ public sealed class BroadExceptionAssertionAnalyzer : DiagnosticAnalyzer
                 return;
 
             if (IsResultDiscarded(invocation, context.SemanticModel, context.CancellationToken))
-                context.ReportDiagnostic(Diagnostic.Create(Rule, invocation.GetLocation(), exceptionType.Name, Advice(invocation, exceptionType, context.SemanticModel, context.CancellationToken)));
+                Report(context, invocation, exceptionType);
 
             return;
         }
@@ -117,36 +121,73 @@ public sealed class BroadExceptionAssertionAnalyzer : DiagnosticAnalyzer
         if (IsFluentThrow(method))
         {
             if (!IsFluentChainedOrAssigned(invocation, context.SemanticModel, context.CancellationToken))
-                context.ReportDiagnostic(Diagnostic.Create(Rule, invocation.GetLocation(), exceptionType.Name, Advice(invocation, exceptionType, context.SemanticModel, context.CancellationToken)));
+                Report(context, invocation, exceptionType);
         }
     }
 
-    private static string Advice(InvocationExpressionSyntax assertion, ITypeSymbol exceptionType, SemanticModel model, System.Threading.CancellationToken ct)
+    private static void Report(SyntaxNodeAnalysisContext context, InvocationExpressionSyntax assertion, ITypeSymbol exceptionType)
+    {
+        if (Advice(assertion, exceptionType, context.SemanticModel, context.CancellationToken) is { } advice)
+            context.ReportDiagnostic(Diagnostic.Create(Rule, assertion.GetLocation(), exceptionType.Name, advice));
+    }
+
+    /// <summary>The advice for a type-only assertion, or null when the test injects only the type, so there is nothing more to check.</summary>
+    private static string? Advice(InvocationExpressionSyntax assertion, ITypeSymbol exceptionType, SemanticModel model, System.Threading.CancellationToken ct)
     {
         var body = assertion.FirstAncestorOrSelf<MemberDeclarationSyntax>();
         if (body is null)
             return GeneralAdvice;
 
-        foreach (var creation in body.DescendantNodes().OfType<BaseObjectCreationExpressionSyntax>())
+        var injected = false;
+        foreach (var node in body.DescendantNodes())
         {
-            // new X(...) passed straight to a stub's Throws/ThrowsAsync or to Task.FromException.
-            if (creation.Parent is not ArgumentSyntax { Parent: ArgumentListSyntax { Parent: InvocationExpressionSyntax call } })
-                continue;
-
-            var name = call.Expression switch
+            switch (node)
             {
-                MemberAccessExpressionSyntax member => member.Name.Identifier.ValueText,
-                SimpleNameSyntax simple => simple.Identifier.ValueText,
-                _ => null,
-            };
-            if (name is null || !InjectionMethods.Contains(name) || call == assertion)
-                continue;
+                case InvocationExpressionSyntax call when call != assertion:
+                    var name = call.Expression switch
+                    {
+                        MemberAccessExpressionSyntax member => member.Name,
+                        SimpleNameSyntax simple => simple,
+                        _ => null,
+                    };
+                    if (name is null || !InjectionMethods.Contains(name.Identifier.ValueText))
+                        break;
 
-            if (SymbolEqualityComparer.Default.Equals(model.GetTypeInfo(creation, ct).Type, exceptionType))
-                return InjectedAdvice;
+                    // stub.Throws<InvalidOperationException>(): the test controls only the type, and the assertion checks it.
+                    if (call.ArgumentList.Arguments.Count == 0
+                        && name is GenericNameSyntax { TypeArgumentList.Arguments.Count: 1 } generic
+                        && SymbolEqualityComparer.Default.Equals(model.GetTypeInfo(generic.TypeArgumentList.Arguments[0], ct).Type, exceptionType))
+                        return null;
+
+                    // new X(...), or a local holding one, passed to a stub's Throws/ThrowsAsync or to Task.FromException.
+                    injected |= call.ArgumentList.Arguments.Any(a => CreatesException(a.Expression, exceptionType, model, ct));
+                    break;
+
+                case ThrowStatementSyntax { Expression: { } thrown }:
+                    injected |= CreatesException(thrown, exceptionType, model, ct);
+                    break;
+
+                case ThrowExpressionSyntax throwExpression:
+                    injected |= CreatesException(throwExpression.Expression, exceptionType, model, ct);
+                    break;
+            }
         }
 
-        return GeneralAdvice;
+        return injected ? InjectedAdvice : GeneralAdvice;
+    }
+
+    private static bool CreatesException(ExpressionSyntax expression, ITypeSymbol exceptionType, SemanticModel model, System.Threading.CancellationToken ct)
+    {
+        while (expression is ParenthesizedExpressionSyntax paren)
+            expression = paren.Expression;
+
+        if (expression is IdentifierNameSyntax
+            && model.GetSymbolInfo(expression, ct).Symbol is ILocalSymbol local
+            && local.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax(ct) is VariableDeclaratorSyntax { Initializer.Value: { } initializer })
+            expression = initializer;
+
+        return expression is BaseObjectCreationExpressionSyntax creation
+            && SymbolEqualityComparer.Default.Equals(model.GetTypeInfo(creation, ct).Type, exceptionType);
     }
 
     private static bool IsAssertThrows(IMethodSymbol method) =>
@@ -194,6 +235,10 @@ public sealed class BroadExceptionAssertionAnalyzer : DiagnosticAnalyzer
             && memberAccess.Expression == current
             && FluentChainMethods.Contains(memberAccess.Name.Identifier.ValueText))
         {
+            // .WithMessage("*") matches any message: judge what follows it instead.
+            if (memberAccess.Parent is InvocationExpressionSyntax chained && IsWildcardMessage(memberAccess, chained))
+                return IsFluentChainedOrAssigned(chained, semanticModel, ct);
+
             return true;
         }
 
@@ -203,6 +248,15 @@ public sealed class BroadExceptionAssertionAnalyzer : DiagnosticAnalyzer
 
         return true;
     }
+
+    private static bool IsWildcardMessage(MemberAccessExpressionSyntax access, InvocationExpressionSyntax call) =>
+        access.Name.Identifier.ValueText == "WithMessage"
+        && call.Expression == access
+        && call.ArgumentList.Arguments.Count == 1
+        && call.ArgumentList.Arguments[0].Expression is LiteralExpressionSyntax literal
+        && literal.IsKind(SyntaxKind.StringLiteralExpression)
+        && literal.Token.ValueText.Length > 0
+        && literal.Token.ValueText.Trim('*').Length == 0;
 
     private static SyntaxNode WalkUpWrappers(SyntaxNode node)
     {
