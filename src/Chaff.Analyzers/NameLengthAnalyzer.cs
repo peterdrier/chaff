@@ -177,10 +177,12 @@ public sealed class NameLengthAnalyzer : DiagnosticAnalyzer
         var skipsMethodUnderTest = parts.Length is 2 or 3 && parts.All(p => p.Length > 0 && char.IsUpper(p[0]));
         var words = Words(skipsMethodUnderTest ? name.Substring(parts[0].Length + 1) : name);
 
-        for (var i = 0; i + 1 < words.Count; i++)
+        // 'And' is judged after the first segment only: that segment names the method or the subject under test.
+        var sentence = parts.Length > 1 ? Words(name.Substring(parts[0].Length + 1)) : new List<string>();
+        for (var i = 0; i + 1 < sentence.Count; i++)
         {
-            if (string.Equals(words[i], "And", StringComparison.OrdinalIgnoreCase) && TestVerbs.Contains(words[i + 1]))
-                return $"joins two actions with '{words[i]}{(char.IsUpper(words[i][0]) ? "" : "_")}{words[i + 1]}'";
+            if (string.Equals(sentence[i], "And", StringComparison.OrdinalIgnoreCase) && TestVerbs.Contains(sentence[i + 1]))
+                return $"joins two actions with '{sentence[i]}{(char.IsUpper(sentence[i][0]) ? "" : "_")}{sentence[i + 1]}'";
         }
 
         var count = words.Count(w => !string.Equals(w, "Async", StringComparison.Ordinal)
