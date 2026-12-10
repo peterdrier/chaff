@@ -339,6 +339,27 @@ public class RedundantDocTests
         return Test(source).RunAsync();
     }
 
+    [Theory]
+    [InlineData(DocumentationMode.Parse)]
+    [InlineData(DocumentationMode.None)]
+    public Task ElementWithoutEndTag_IsSkipped(DocumentationMode mode)
+    {
+        // Found by IdeFuzzTests: mid-typing, an element with no end tag made the analyzer throw.
+        var test = Test("""
+            public class Runner
+            {
+                /// <summary>Runs the runner.
+                public void Run() { }
+            }
+            """);
+        test.SolutionTransforms.Add((solution, projectId) =>
+        {
+            var options = (CSharpParseOptions)solution.GetProject(projectId)!.ParseOptions!;
+            return solution.WithProjectParseOptions(projectId, options.WithDocumentationMode(mode));
+        });
+        return test.RunAsync();
+    }
+
     private static CSharpCodeFixTest<RedundantDocAnalyzer, EmptyCodeFixProvider, DefaultVerifier> Test(string source) =>
         new() { TestCode = source, FixedCode = source };
 }

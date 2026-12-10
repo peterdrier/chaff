@@ -15,3 +15,31 @@ jobs:
           dotnet-version: 10.0.x
       - run: dotnet test
       - run: dotnet pack src/Chaff.CodeFixes -c Release -o artifacts
+
+  package:
+    name: Package (SDK ${{ matrix.sdk }}, ${{ matrix.tfm }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # 8.0.1xx ships Roslyn 4.8, the oldest compiler Chaff supports; 9.0.1xx ships Roslyn 4.12.
+          - sdk: 8.0.1xx
+            tfm: net8.0
+          - sdk: 9.0.1xx
+            tfm: net9.0
+          - sdk: 10.0.x
+            tfm: net10.0
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        id: setup
+        with:
+          dotnet-version: ${{ matrix.sdk }}
+      # The runner image has other SDKs installed; pin the one under test for the pack and the consumer.
+      - name: Pin SDK in global.json
+        run: |
+          printf '{"sdk":{"version":"%s","rollForward":"disable"}}\n' '${{ steps.setup.outputs.dotnet-version }}' > global.json
+      - name: Pack and verify the package
+        shell: pwsh
+        run: ./scripts/verify-package.ps1 -TargetFramework ${{ matrix.tfm }}

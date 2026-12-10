@@ -48,7 +48,10 @@ Open a pull request against `main` for every completed change. Run the relevant 
 ```bash
 dotnet test
 dotnet pack src/Chaff.CodeFixes -c Release -o artifacts
+pwsh scripts/verify-package.ps1 -TargetFramework net10.0   # the packed .nupkg in a fresh consumer
 ```
+
+`IdeFuzzTests` runs every analyzer and the SLOP0002 fix over truncated and corrupted sources. A crash it finds becomes a regression test next to the rule's other tests.
 
 ### Versioning
 
