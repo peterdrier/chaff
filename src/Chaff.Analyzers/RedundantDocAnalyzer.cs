@@ -407,6 +407,16 @@ public sealed class RedundantDocAnalyzer : DiagnosticAnalyzer
         if (returned is ITypeParameterSymbol)
             return true;
 
+        // A member of a C# 14 extension block, `extension(RestRequest request)`: Roslyn 4.8 shows the block only as an
+        // unnamed type, so read the receiver's type name from the block's parameter.
+        if (method.ContainingType is { Name.Length: 0 } block)
+        {
+            return block.DeclaringSyntaxReferences.Any(r =>
+                r.GetSyntax() is TypeDeclarationSyntax { ParameterList.Parameters: { Count: 1 } parameters }
+                && parameters[0].Type is { } receiverType
+                && TypeName(receiverType) == returned.Name);
+        }
+
         var receiver = method.IsExtensionMethod ? method.Parameters[0].Type : method.ContainingType;
         if (receiver is null)
             return false;
@@ -422,6 +432,15 @@ public sealed class RedundantDocAnalyzer : DiagnosticAnalyzer
 
         return receiver.AllInterfaces.Any(Same);
     }
+
+    private static string? TypeName(TypeSyntax type) => type switch
+    {
+        NullableTypeSyntax nullable => TypeName(nullable.ElementType),
+        QualifiedNameSyntax qualified => qualified.Right.Identifier.ValueText,
+        AliasQualifiedNameSyntax alias => alias.Name.Identifier.ValueText,
+        SimpleNameSyntax simple => simple.Identifier.ValueText,
+        _ => null,
+    };
 
     private static ITypeSymbol? GetMemberValueType(ISymbol symbol) => symbol switch
     {
