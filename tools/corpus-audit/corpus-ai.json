@@ -1,0 +1,123 @@
+{
+  "repos": [
+    {
+      "name": "Memorizer",
+      "repo": "https://github.com/petabridge/memorizer",
+      "commit": "d3e90fa8d6b50254d65a3ffa3acc35e0204c5c90",
+      "category": "mcp-server",
+      "targets": [
+        "Memorizer.slnx"
+      ]
+    },
+    {
+      "name": "PaperlessMCP",
+      "repo": "https://github.com/barryw/PaperlessMCP",
+      "commit": "955372b074978517fafd2bb465e91a475ce8263b",
+      "category": "mcp-server",
+      "targets": [
+        "PaperlessMCP.sln"
+      ]
+    },
+    {
+      "name": "RoslynCodeLens",
+      "repo": "https://github.com/MarcelRoozekrans/roslyn-codelens-mcp",
+      "commit": "c5ca0fd761f71225c430909de0170869dd7df3eb",
+      "category": "mcp-server",
+      "targets": [
+        "RoslynCodeLens.slnx"
+      ]
+    },
+    {
+      "name": "AgentEval",
+      "repo": "https://github.com/AgentEvalHQ/AgentEval",
+      "commit": "ec3e5c6600741ec2d3ac472c7e5137ad4d6fe6aa",
+      "category": "agent-sdk",
+      "targets": [
+        "AgentEval.sln"
+      ]
+    },
+    {
+      "name": "RazorConsole",
+      "repo": "https://github.com/RazorConsole/RazorConsole",
+      "commit": "1232ee0805c151d23beea0b3506bbc3963b56db6",
+      "category": "cli",
+      "targets": [
+        "RazorConsole.slnx"
+      ]
+    },
+    {
+      "name": "Slopwatch",
+      "repo": "https://github.com/Aaronontheweb/dotnet-slopwatch",
+      "commit": "62d669f9e613a340882001c0203af36a08b8af9a",
+      "category": "agent-tool",
+      "targets": [
+        "Slopwatch.slnx"
+      ]
+    },
+    {
+      "name": "DotCraft",
+      "repo": "https://github.com/DotHarness/dotcraft",
+      "commit": "807c2a98e9e4a708810b2413faadae0a08623945",
+      "category": "agent-sdk",
+      "targets": [
+        "dotcraft.sln"
+      ]
+    },
+    {
+      "name": "PerformanceStudio",
+      "repo": "https://github.com/erikdarlingdata/PerformanceStudio",
+      "commit": "b53d869876531e435ffedd742c32282294263533",
+      "category": "app",
+      "targets": [
+        "PlanViewer.sln"
+      ]
+    },
+    {
+      "name": "PerformanceMonitor",
+      "repo": "https://github.com/erikdarlingdata/PerformanceMonitor",
+      "commit": "963e5cc6c453eb3548ba2c34d33f4b1ac744fe04",
+      "category": "app",
+      "targets": [
+        "PerformanceMonitor.sln"
+      ],
+      "sdk": "10.0.401"
+    },
+    {
+      "name": "AutopilotMonitor",
+      "repo": "https://github.com/okieselbach/AutopilotMonitor",
+      "commit": "517efdfc336f377fce62fa2e145808cc23b5ca4f",
+      "category": "web-app",
+      "targets": [
+        "AutopilotMonitor.sln"
+      ]
+    },
+    {
+      "name": "OpenClaw.Net",
+      "repo": "https://github.com/clawdotnet/openclaw.net",
+      "commit": "10cd0dcdb982c2e57d94cea956768203439e95f7",
+      "category": "agent-runtime",
+      "targets": [
+        "OpenClaw.Net.slnx"
+      ]
+    },
+    {
+      "name": "Starling",
+      "repo": "https://github.com/starlinghq/starling",
+      "commit": "9dfc8ab1f81a4bf2f4f952b6055b07f3a589e8f0",
+      "category": "agent-sdk",
+      "targets": [
+        "ai-dotnet/AI.slnx"
+      ],
+      "sdk": "10.0.401"
+    },
+    {
+      "name": "MudMCP",
+      "repo": "https://github.com/mcbodge/MudMCP",
+      "commit": "8a18e9b0b892b88d1c6eb2fdeb9ae57f3c66bbb6",
+      "category": "mcp-server",
+      "targets": [
+        "MudBlazor.Mcp.slnx"
+      ]
+    }
+  ]
+}
