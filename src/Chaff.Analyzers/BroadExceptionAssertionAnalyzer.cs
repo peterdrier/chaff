@@ -213,7 +213,8 @@ public sealed class BroadExceptionAssertionAnalyzer : DiagnosticAnalyzer
         if (current.Parent is ExpressionStatementSyntax)
             return true;
 
-        if (current.Parent is AssignmentExpressionSyntax { Left: IdentifierNameSyntax { Identifier.ValueText: "_" } })
+        if (current.Parent is AssignmentExpressionSyntax { Left: var target }
+            && IsDiscardTarget(target, semanticModel, ct))
             return true;
 
         // `var ex = Assert.Throws<T>(...);` with `ex` never read checks no more than discarding the result.
@@ -254,8 +255,9 @@ public sealed class BroadExceptionAssertionAnalyzer : DiagnosticAnalyzer
             if (!SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(identifier, ct).Symbol, local))
                 continue;
 
-            if (identifier.Parent is AssignmentExpressionSyntax { Left: IdentifierNameSyntax { Identifier.ValueText: "_" }, Parent: ExpressionStatementSyntax } discard
-                && discard.Right == identifier)
+            if (identifier.Parent is AssignmentExpressionSyntax { Left: var target, Parent: ExpressionStatementSyntax } discard
+                && discard.Right == identifier
+                && IsDiscardTarget(target, model, ct))
                 continue;
 
             return false;
@@ -263,6 +265,10 @@ public sealed class BroadExceptionAssertionAnalyzer : DiagnosticAnalyzer
 
         return true;
     }
+
+    private static bool IsDiscardTarget(ExpressionSyntax target, SemanticModel model, System.Threading.CancellationToken ct) =>
+        target is IdentifierNameSyntax { Identifier.ValueText: "_" }
+        && model.GetSymbolInfo(target, ct).Symbol is IDiscardSymbol;
 
     private static bool IsFluentChainedOrAssigned(InvocationExpressionSyntax invocation, SemanticModel semanticModel, System.Threading.CancellationToken ct)
     {

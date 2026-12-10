@@ -309,6 +309,18 @@ public class BroadExceptionAssertionTests
                 return returned;
             }
 
+            public void UnderscoreVariableIsNotADiscard()
+            {
+                Action act = () => { };
+                Exception _;
+                var ex = Assert.Throws<Exception>(act);
+                _ = ex;
+                Check(_.Message);
+
+                _ = Assert.Throws<InvalidOperationException>(act);
+                Check(_.Message);
+            }
+
             private static void Check(object value) { }
         }
         """).RunAsync();
