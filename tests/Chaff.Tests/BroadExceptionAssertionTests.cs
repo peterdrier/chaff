@@ -232,7 +232,7 @@ public class BroadExceptionAssertionTests
                 Func<Task> asyncAct = () => Task.CompletedTask;
 
                 [|act.Should().Throw<InvalidOperationException>()|].WithMessage("*");
-                [|act.Should().Throw<InvalidOperationException>()|].WithMessage("");
+                act.Should().Throw<InvalidOperationException>().WithMessage("");
                 await [|asyncAct.Should().ThrowAsync<InvalidOperationException>()|].WithMessage("**");
                 act.Should().Throw<InvalidOperationException>().WithMessage("*").WithParameterName("id");
                 act.Should().Throw<InvalidOperationException>().WithMessage("*closed*");

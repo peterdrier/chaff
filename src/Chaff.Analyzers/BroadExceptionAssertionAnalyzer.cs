@@ -235,7 +235,7 @@ public sealed class BroadExceptionAssertionAnalyzer : DiagnosticAnalyzer
             && memberAccess.Expression == current
             && FluentChainMethods.Contains(memberAccess.Name.Identifier.ValueText))
         {
-            // .WithMessage("*") and .WithMessage("") match any message: judge what follows them instead.
+            // .WithMessage("*") matches any message: judge what follows it instead.
             if (memberAccess.Parent is InvocationExpressionSyntax chained && IsWildcardMessage(memberAccess, chained))
                 return IsFluentChainedOrAssigned(chained, semanticModel, ct);
 
@@ -255,6 +255,7 @@ public sealed class BroadExceptionAssertionAnalyzer : DiagnosticAnalyzer
         && call.ArgumentList.Arguments.Count == 1
         && call.ArgumentList.Arguments[0].Expression is LiteralExpressionSyntax literal
         && literal.IsKind(SyntaxKind.StringLiteralExpression)
+        && literal.Token.ValueText.Length > 0
         && literal.Token.ValueText.Trim('*').Length == 0;
 
     private static SyntaxNode WalkUpWrappers(SyntaxNode node)
