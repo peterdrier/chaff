@@ -5,17 +5,20 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Operations;
+using Microsoft.CodeAnalysis.Text;
 
 namespace Chaff;
 
 /// <summary>
-/// Separates "flow analysis proved this non-null" from "it was declared non-null". A non-null annotation is a promise
-/// the compiler only warns about (CS8618 and friends), so SLOP0011 needs evidence that something was actually checked
-/// or is non-null by construction.
+/// Separates "the code proved this non-null" from "it was declared non-null". A non-null annotation is a promise
+/// the compiler only warns about (CS8618 and friends), and compiler flow state also trusts `x!`, attributes such as
+/// <c>[DoesNotReturnIf]</c> and <c>[NotNull]</c>, and <c>[Conditional]</c> asserts. So SLOP0011 needs the compiler's
+/// NotNull flow state and a C# null guard that dominates the use, or a value that is non-null by construction.
 /// </summary>
 /// <remarks>
-/// Like the compiler, this assumes a property read twice in the same method returns the same value: a check on
-/// <c>x.P</c> stays valid for later reads of <c>x.P</c> in that method.
+/// A guard on a field, property or captured variable holds only until the next call, object creation, <c>await</c>,
+/// assignment, increment, <c>yield</c>, <c>foreach</c> or query; between those, like the compiler, this assumes a
+/// property read twice returns the same value.
 /// </remarks>
 internal static class NullabilityProof
 {
@@ -23,6 +26,8 @@ internal static class NullabilityProof
     public static bool IsProvenNonNull(ExpressionSyntax expression, SemanticModel model, int depth, CancellationToken ct)
     {
         expression = Unwrap(expression);
+        if (expression.IsKind(SyntaxKind.SuppressNullableWarningExpression))
+            return false;
         if (IsInherentlyNonNull(expression, model, ct))
             return true;
 
@@ -57,19 +62,20 @@ internal static class NullabilityProof
             case IParameterSymbol { ContainingSymbol: IMethodSymbol { MethodKind: MethodKind.LambdaMethod or MethodKind.AnonymousFunction } }:
                 return false;
 
-            // Declared nullable, yet NotNull here: flow analysis saw a check (or an assignment of a non-null value).
+            // Declared nullable, and a guard dominates this use.
             case IParameterSymbol parameter:
-                return parameter.RefKind == RefKind.None && parameter.NullableAnnotation == NullableAnnotation.Annotated;
+                return parameter.RefKind == RefKind.None && parameter.NullableAnnotation == NullableAnnotation.Annotated
+                    && IsGuarded(expression, model, depth - 1, ct);
             case IPropertySymbol property:
-                return property.NullableAnnotation == NullableAnnotation.Annotated;
+                return property.NullableAnnotation == NullableAnnotation.Annotated && IsGuarded(expression, model, depth - 1, ct);
             case IFieldSymbol field:
-                return field.NullableAnnotation == NullableAnnotation.Annotated;
+                return field.NullableAnnotation == NullableAnnotation.Annotated && IsGuarded(expression, model, depth - 1, ct);
 
             case ILocalSymbol local:
-                return IsLocalProven(local, model, depth - 1, ct);
+                return !local.IsRef && (IsLocalProven(local, model, depth - 1, ct) || IsGuarded(expression, model, depth - 1, ct));
 
             // Method results (NotNullIfNotNull and friends only forward the trust placed in their arguments),
-            // `x!`, `await`, array elements and anything else: untrusted.
+            // `await`, array elements and anything else: untrusted.
             default:
                 return false;
         }
@@ -109,9 +115,10 @@ internal static class NullabilityProof
         return constant.HasValue && constant.Value is not null;
     }
 
+    /// <summary>Every value the local ever holds is proven non-null: no guard needed.</summary>
     private static bool IsLocalProven(ILocalSymbol local, SemanticModel model, int depth, CancellationToken ct)
     {
-        if (depth <= 0 || local.IsRef || local.DeclaringSyntaxReferences.Length != 1)
+        if (depth <= 0 || local.DeclaringSyntaxReferences.Length != 1)
             return false;
 
         var declaration = local.DeclaringSyntaxReferences[0].GetSyntax(ct);
@@ -121,7 +128,7 @@ internal static class NullabilityProof
         switch (declaration)
         {
             case VariableDeclaratorSyntax declarator:
-                if (declarator.Initializer is { } initializer && !IsTrustedValue(initializer.Value, model, depth, ct))
+                if (declarator.Initializer is { } initializer && !IsProvenValue(initializer.Value, model, depth, ct))
                     return false;
                 break;
 
@@ -132,12 +139,7 @@ internal static class NullabilityProof
             case CatchDeclarationSyntax:
                 break;
 
-            case ForEachStatementSyntax forEach:
-                if (model.GetForEachStatementInfo(forEach).ElementType?.NullableAnnotation != NullableAnnotation.Annotated)
-                    return false;
-                break;
-
-            // `out var x`, deconstruction, `is var x`, `foreach (var (a, b) in ...)`, query variables...
+            // `out var x`, deconstruction, `is var x`, foreach variables, query variables...
             default:
                 return false;
         }
@@ -159,43 +161,58 @@ internal static class NullabilityProof
         return true;
     }
 
-    /// <summary>A read is fine; every write must store a trusted value.</summary>
+    /// <summary>A read is fine; every write must store a proven non-null value.</summary>
     private static bool IsTrustedUse(IdentifierNameSyntax identifier, SemanticModel model, int depth, CancellationToken ct)
     {
-        SyntaxNode node = identifier;
-        while (node.Parent is ParenthesizedExpressionSyntax)
-            node = node.Parent;
-
+        var node = SkipParentheses(identifier);
         switch (node.Parent)
         {
             case AssignmentExpressionSyntax assignment when assignment.Left == node:
-                return assignment.Kind() switch
-                {
-                    SyntaxKind.SimpleAssignmentExpression => assignment.RefKeyword() is false && IsTrustedValue(assignment.Right, model, depth, ct),
-                    SyntaxKind.CoalesceAssignmentExpression => IsTrustedValue(assignment.Right, model, depth, ct),
-                    SyntaxKind.AddAssignmentExpression => model.GetOperation(assignment, ct) is ICompoundAssignmentOperation
-                    {
-                        OperatorMethod: null,
-                        Type.SpecialType: SpecialType.System_String,
-                        Value: var operand,
-                    } && operand.Type?.TypeKind != TypeKind.Dynamic,
-                    _ => false,
-                };
+                return IsNonNullAssignment(assignment, model, depth, ct);
 
             case ArgumentSyntax argument when !argument.RefKindKeyword.IsKind(SyntaxKind.None):
                 // `ref x` / `out x` let the callee store anything; `in x` cannot write.
                 return argument.RefKindKeyword.IsKind(SyntaxKind.InKeyword) && !IsDeconstructionTarget(argument);
 
-            case ArgumentSyntax argument when IsDeconstructionTarget(argument):
-                return false;
-
-            case RefExpressionSyntax:
-            case PrefixUnaryExpressionSyntax prefix when prefix.IsKind(SyntaxKind.PreIncrementExpression) || prefix.IsKind(SyntaxKind.PreDecrementExpression):
-            case PostfixUnaryExpressionSyntax postfix when postfix.IsKind(SyntaxKind.PostIncrementExpression) || postfix.IsKind(SyntaxKind.PostDecrementExpression):
-                return false;
-
             default:
+                return !IsWrite(identifier);
+        }
+    }
+
+    /// <summary>After <paramref name="assignment"/>, its target holds a proven non-null value.</summary>
+    private static bool IsNonNullAssignment(AssignmentExpressionSyntax assignment, SemanticModel model, int depth, CancellationToken ct) =>
+        assignment.Kind() switch
+        {
+            SyntaxKind.SimpleAssignmentExpression => assignment.Right is not RefExpressionSyntax && IsProvenValue(assignment.Right, model, depth, ct),
+            SyntaxKind.CoalesceAssignmentExpression => IsProvenValue(assignment.Right, model, depth, ct),
+            SyntaxKind.AddAssignmentExpression => model.GetOperation(assignment, ct) is ICompoundAssignmentOperation
+            {
+                OperatorMethod: null,
+                Type.SpecialType: SpecialType.System_String,
+                Value: var operand,
+            } && operand.Type?.TypeKind != TypeKind.Dynamic,
+            _ => false,
+        };
+
+    /// <summary>Assignment, `ref`/`out` argument, deconstruction target, `ref x`, increment or decrement.</summary>
+    private static bool IsWrite(IdentifierNameSyntax identifier)
+    {
+        var node = SkipParentheses(identifier);
+        switch (node.Parent)
+        {
+            case AssignmentExpressionSyntax assignment:
+                return assignment.Left == node;
+            case ArgumentSyntax argument:
+                return (!argument.RefKindKeyword.IsKind(SyntaxKind.None) && !argument.RefKindKeyword.IsKind(SyntaxKind.InKeyword))
+                    || IsDeconstructionTarget(argument);
+            case RefExpressionSyntax:
                 return true;
+            case PrefixUnaryExpressionSyntax prefix:
+                return prefix.IsKind(SyntaxKind.PreIncrementExpression) || prefix.IsKind(SyntaxKind.PreDecrementExpression);
+            case PostfixUnaryExpressionSyntax postfix:
+                return postfix.IsKind(SyntaxKind.PostIncrementExpression) || postfix.IsKind(SyntaxKind.PostDecrementExpression);
+            default:
+                return false;
         }
     }
 
@@ -205,10 +222,7 @@ internal static class NullabilityProof
         SyntaxNode node = argument;
         while (node.Parent is TupleExpressionSyntax tuple)
         {
-            node = tuple;
-            while (node.Parent is ParenthesizedExpressionSyntax)
-                node = node.Parent;
-
+            node = SkipParentheses(tuple);
             if (node.Parent is AssignmentExpressionSyntax assignment && assignment.Left == node)
                 return true;
             if (node.Parent is not ArgumentSyntax outer)
@@ -219,13 +233,12 @@ internal static class NullabilityProof
         return false;
     }
 
-    /// <summary>
-    /// A value stored into the local. Maybe-null values are fine (a later NotNull then proves a check);
-    /// a NotNull value must itself be proven, not merely declared.
-    /// </summary>
-    private static bool IsTrustedValue(ExpressionSyntax value, SemanticModel model, int depth, CancellationToken ct)
+    /// <summary>A value stored into a local: inherently non-null, or itself proven non-null.</summary>
+    private static bool IsProvenValue(ExpressionSyntax value, SemanticModel model, int depth, CancellationToken ct)
     {
         value = Unwrap(value);
+        if (value.IsKind(SyntaxKind.SuppressNullableWarningExpression))
+            return false;
         if (IsInherentlyNonNull(value, model, ct))
             return true;
 
@@ -234,13 +247,384 @@ internal static class NullabilityProof
             return false;
 
         var nullability = info.Nullability;
-        if (nullability.Annotation == NullableAnnotation.None)
+        if (nullability.Annotation == NullableAnnotation.None || nullability.FlowState != NullableFlowState.NotNull)
             return false;
 
-        if (nullability.FlowState == NullableFlowState.MaybeNull)
+        return IsFlowProven(value, model, depth, ct);
+    }
+
+    /// <summary>
+    /// A C# null guard dominates <paramref name="use"/> within its own function, and nothing between the guard and the
+    /// use can have changed the guarded value.
+    /// </summary>
+    private static bool IsGuarded(ExpressionSyntax use, SemanticModel model, int depth, CancellationToken ct)
+    {
+        if (depth <= 0)
+            return false;
+
+        var target = PathOf(use, null, model, ct);
+        if (target is null || target.Count == 0)
+            return false;
+
+        var guardEnds = new List<int>();
+        SyntaxNode child = use;
+        var node = use.Parent;
+        for (; node is not null && !IsFunctionBoundary(node); child = node, node = node.Parent)
+            CollectGuards(node, child, target, model, depth, ct, guardEnds);
+
+        // A `goto` can reach a label without passing the guard.
+        if (node is null || guardEnds.Count == 0 || node.DescendantNodes().OfType<LabeledStatementSyntax>().Any())
+            return false;
+
+        var function = node;
+        var variable = target.Count == 1 && target[0] is ILocalSymbol or IParameterSymbol && IsDeclaredWithin(target[0], function)
+            ? target[0]
+            : null;
+        if (variable is not null && IsWrittenInNestedFunction(variable, function, model, ct))
+            return false;
+
+        return guardEnds.Any(start => !IsInvalidated(start, use, function, variable, model, ct));
+    }
+
+    private static bool IsFunctionBoundary(SyntaxNode node) =>
+        node is AnonymousFunctionExpressionSyntax
+            or LocalFunctionStatementSyntax
+            or MemberDeclarationSyntax
+            or AccessorDeclarationSyntax
+            or QueryExpressionSyntax
+            or CompilationUnitSyntax;
+
+    /// <summary>Adds the end of every guard that <paramref name="node"/> places before <paramref name="child"/>.</summary>
+    private static void CollectGuards(SyntaxNode node, SyntaxNode child, List<ISymbol> target, SemanticModel model, int depth, CancellationToken ct, List<int> guardEnds)
+    {
+        switch (node)
+        {
+            case IfStatementSyntax ifStatement when child == ifStatement.Statement || child == ifStatement.Else:
+                if (Implies(ifStatement.Condition, child == ifStatement.Statement, target, model, ct))
+                    guardEnds.Add(ifStatement.Condition.Span.End);
+                break;
+
+            case WhileStatementSyntax whileStatement when child == whileStatement.Statement:
+                if (Implies(whileStatement.Condition, true, target, model, ct))
+                    guardEnds.Add(whileStatement.Condition.Span.End);
+                break;
+
+            case ConditionalExpressionSyntax conditional when child == conditional.WhenTrue || child == conditional.WhenFalse:
+                if (Implies(conditional.Condition, child == conditional.WhenTrue, target, model, ct))
+                    guardEnds.Add(conditional.Condition.Span.End);
+                break;
+
+            case BinaryExpressionSyntax logical when child == logical.Right
+                && (logical.IsKind(SyntaxKind.LogicalAndExpression) || logical.IsKind(SyntaxKind.LogicalOrExpression)):
+                if (Implies(logical.Left, logical.IsKind(SyntaxKind.LogicalAndExpression), target, model, ct))
+                    guardEnds.Add(logical.Left.Span.End);
+                break;
+
+            case BlockSyntax block:
+                CollectStatementGuards(block.Statements, child, target, model, depth, ct, guardEnds);
+                break;
+
+            case SwitchSectionSyntax section:
+                CollectStatementGuards(section.Statements, child, target, model, depth, ct, guardEnds);
+                break;
+        }
+    }
+
+    private static void CollectStatementGuards(SyntaxList<StatementSyntax> statements, SyntaxNode child, List<ISymbol> target, SemanticModel model, int depth, CancellationToken ct, List<int> guardEnds)
+    {
+        if (child is not StatementSyntax statement)
+            return;
+
+        for (var i = statements.IndexOf(statement) - 1; i >= 0; i--)
+        {
+            if (IsStatementGuard(statements[i], target, model, depth, ct))
+                guardEnds.Add(statements[i].Span.End);
+        }
+    }
+
+    /// <summary>
+    /// After <paramref name="statement"/> completes normally, <paramref name="target"/> is non-null:
+    /// `if (x == null) return;`, `_ = x ?? throw ...;`, `x = new T();`, `x ??= new T();`.
+    /// </summary>
+    private static bool IsStatementGuard(StatementSyntax statement, List<ISymbol> target, SemanticModel model, int depth, CancellationToken ct)
+    {
+        switch (statement)
+        {
+            case IfStatementSyntax ifStatement:
+                return (Implies(ifStatement.Condition, false, target, model, ct) && !EndPointIsReachable(ifStatement.Statement, model))
+                    || (ifStatement.Else is { } elseClause && Implies(ifStatement.Condition, true, target, model, ct)
+                        && !EndPointIsReachable(elseClause.Statement, model));
+
+            case ExpressionStatementSyntax { Expression: var expression }:
+                return IsThrowCoalesce(expression, target, model, ct)
+                    || (Unwrap(expression) is AssignmentExpressionSyntax assignment
+                        && target[target.Count - 1] is not IPropertySymbol
+                        && SamePath(PathOf(assignment.Left, null, model, ct), target)
+                        && IsNonNullAssignment(assignment, model, depth, ct));
+
+            case LocalDeclarationStatementSyntax local:
+                return local.Declaration.Variables.Any(v => v.Initializer is { } initializer && IsThrowCoalesce(initializer.Value, target, model, ct));
+
+            default:
+                return false;
+        }
+    }
+
+    private static bool EndPointIsReachable(StatementSyntax statement, SemanticModel model)
+    {
+        var flow = model.AnalyzeControlFlow(statement);
+        return flow is null || !flow.Succeeded || flow.EndPointIsReachable;
+    }
+
+    /// <summary>`x ?? throw ...`, alone or as the value of an assignment.</summary>
+    private static bool IsThrowCoalesce(ExpressionSyntax expression, List<ISymbol> target, SemanticModel model, CancellationToken ct)
+    {
+        expression = Unwrap(expression);
+        if (expression is AssignmentExpressionSyntax assignment && assignment.IsKind(SyntaxKind.SimpleAssignmentExpression))
+            expression = Unwrap(assignment.Right);
+
+        return expression is BinaryExpressionSyntax { Right: ThrowExpressionSyntax } coalesce
+            && coalesce.IsKind(SyntaxKind.CoalesceExpression)
+            && ImpliedByNonNull(coalesce.Left, null, target, model, ct);
+    }
+
+    /// <summary>When <paramref name="condition"/> evaluates to <paramref name="whenTrue"/>, <paramref name="target"/> is non-null.</summary>
+    private static bool Implies(ExpressionSyntax condition, bool whenTrue, List<ISymbol> target, SemanticModel model, CancellationToken ct)
+    {
+        condition = Unwrap(condition);
+        switch (condition.Kind())
+        {
+            case SyntaxKind.LogicalNotExpression:
+                return Implies(((PrefixUnaryExpressionSyntax)condition).Operand, !whenTrue, target, model, ct);
+
+            case SyntaxKind.LogicalAndExpression:
+            case SyntaxKind.LogicalOrExpression:
+            {
+                var binary = (BinaryExpressionSyntax)condition;
+                var left = Implies(binary.Left, whenTrue, target, model, ct);
+                var right = Implies(binary.Right, whenTrue, target, model, ct);
+
+                // `a && b` is true only when both are; `a || b` is false only when both are.
+                return condition.IsKind(SyntaxKind.LogicalAndExpression) == whenTrue ? left || right : left && right;
+            }
+
+            case SyntaxKind.EqualsExpression:
+            case SyntaxKind.NotEqualsExpression:
+                return EqualityImplies((BinaryExpressionSyntax)condition, whenTrue, target, model, ct);
+
+            case SyntaxKind.IsExpression:
+                return whenTrue && ImpliedByNonNull(((BinaryExpressionSyntax)condition).Left, null, target, model, ct);
+
+            case SyntaxKind.IsPatternExpression:
+                if (model.GetOperation(condition, ct) is not IIsPatternOperation { Pattern: var pattern })
+                    return false;
+                var subject = ((IsPatternExpressionSyntax)condition).Expression;
+                return whenTrue
+                    ? (RejectsNull(pattern) && ImpliedByNonNull(subject, null, target, model, ct))
+                        || PatternImplies(pattern, PathOf(subject, null, model, ct), target)
+                    : AcceptsNull(pattern) && ImpliedByNonNull(subject, null, target, model, ct);
+
+            default:
+                return false;
+        }
+    }
+
+    /// <summary>`x == null`, `x != null`, `x?.P == constant`: built-in or string equality only.</summary>
+    private static bool EqualityImplies(BinaryExpressionSyntax equality, bool whenTrue, List<ISymbol> target, SemanticModel model, CancellationToken ct)
+    {
+        if (model.GetOperation(equality, ct) is not IBinaryOperation operation
+            || operation.OperatorMethod is { ContainingType.SpecialType: not SpecialType.System_String })
+            return false;
+
+        var holds = equality.IsKind(SyntaxKind.EqualsExpression) == whenTrue;
+        return SideImplies(equality.Left, equality.Right) || SideImplies(equality.Right, equality.Left);
+
+        bool SideImplies(ExpressionSyntax checkedSide, ExpressionSyntax other)
+        {
+            var constant = model.GetConstantValue(Unwrap(other), ct);
+            if (!constant.HasValue)
+                return false;
+
+            // Equal to null: non-null when the equality fails. Equal to a non-null constant: non-null when it holds.
+            return (constant.Value is null ? !holds : holds) && ImpliedByNonNull(checkedSide, null, target, model, ct);
+        }
+    }
+
+    private static bool RejectsNull(IPatternOperation pattern) => pattern switch
+    {
+        IConstantPatternOperation constant => constant.Value.ConstantValue is { HasValue: true, Value: not null },
+        IDeclarationPatternOperation declaration => !declaration.MatchesNull,
+        ITypePatternOperation or IRecursivePatternOperation or IRelationalPatternOperation => true,
+        INegatedPatternOperation negated => AcceptsNull(negated.Pattern),
+        IBinaryPatternOperation { OperatorKind: BinaryOperatorKind.And } and => RejectsNull(and.LeftPattern) || RejectsNull(and.RightPattern),
+        IBinaryPatternOperation { OperatorKind: BinaryOperatorKind.Or } or => RejectsNull(or.LeftPattern) && RejectsNull(or.RightPattern),
+        _ => false,
+    };
+
+    private static bool AcceptsNull(IPatternOperation pattern) => pattern switch
+    {
+        IConstantPatternOperation constant => constant.Value.ConstantValue is { HasValue: true, Value: null },
+        IDeclarationPatternOperation declaration => declaration.MatchesNull,
+        IDiscardPatternOperation => true,
+        INegatedPatternOperation negated => RejectsNull(negated.Pattern),
+        IBinaryPatternOperation { OperatorKind: BinaryOperatorKind.And } and => AcceptsNull(and.LeftPattern) && AcceptsNull(and.RightPattern),
+        IBinaryPatternOperation { OperatorKind: BinaryOperatorKind.Or } or => AcceptsNull(or.LeftPattern) || AcceptsNull(or.RightPattern),
+        _ => false,
+    };
+
+    /// <summary>`x is { P: not null }` proves `x.P` when the pattern matches.</summary>
+    private static bool PatternImplies(IPatternOperation pattern, List<ISymbol>? subject, List<ISymbol> target)
+    {
+        if (subject is null)
+            return false;
+
+        switch (pattern)
+        {
+            case IBinaryPatternOperation { OperatorKind: BinaryOperatorKind.And } and:
+                return PatternImplies(and.LeftPattern, subject, target) || PatternImplies(and.RightPattern, subject, target);
+
+            case IRecursivePatternOperation recursive:
+                foreach (var subpattern in recursive.PropertySubpatterns)
+                {
+                    // `{ A.B: ... }` nests member references; only direct members of the subject are followed.
+                    if (subpattern.Member is not IMemberReferenceOperation { Instance: IInstanceReferenceOperation or null, Member: var member })
+                        continue;
+
+                    var path = new List<ISymbol>(subject) { member };
+                    if ((SamePath(path, target) && RejectsNull(subpattern.Pattern)) || PatternImplies(subpattern.Pattern, path, target))
+                        return true;
+                }
+
+                return false;
+
+            default:
+                return false;
+        }
+    }
+
+    /// <summary>
+    /// If <paramref name="expression"/> evaluates to non-null, so does <paramref name="target"/>: it is the target, or a
+    /// `?.` chain that passed through it (`x?.P?.Q` non-null proves `x` and `x.P`).
+    /// </summary>
+    private static bool ImpliedByNonNull(ExpressionSyntax expression, List<ISymbol>? binding, List<ISymbol> target, SemanticModel model, CancellationToken ct)
+    {
+        expression = Unwrap(expression);
+        if (SamePath(PathOf(expression, binding, model, ct), target))
             return true;
 
-        return IsFlowProven(value, model, depth, ct);
+        return expression is ConditionalAccessExpressionSyntax conditional
+            && (ImpliedByNonNull(conditional.Expression, binding, target, model, ct)
+                || ImpliedByNonNull(conditional.WhenNotNull, PathOf(conditional.Expression, binding, model, ct), target, model, ct));
+    }
+
+    /// <summary>
+    /// The chain of variables and members an expression reads (`this.a.B` and `a.B` are both [a, B]), or null for
+    /// anything else (calls, indexers, `x!`). <paramref name="binding"/> is the receiver of an enclosing `?.`.
+    /// </summary>
+    private static List<ISymbol>? PathOf(ExpressionSyntax expression, List<ISymbol>? binding, SemanticModel model, CancellationToken ct)
+    {
+        expression = Unwrap(expression);
+        switch (expression)
+        {
+            case ThisExpressionSyntax:
+                return new List<ISymbol>();
+
+            case IdentifierNameSyntax identifier:
+                return model.GetSymbolInfo(identifier, ct).Symbol is { } symbol && IsPathSymbol(symbol) ? new List<ISymbol> { symbol } : null;
+
+            case MemberAccessExpressionSyntax access when access.IsKind(SyntaxKind.SimpleMemberAccessExpression):
+                return Append(PathOf(access.Expression, binding, model, ct), access.Name);
+
+            case MemberBindingExpressionSyntax memberBinding:
+                return Append(binding, memberBinding.Name);
+
+            default:
+                return null;
+        }
+
+        List<ISymbol>? Append(List<ISymbol>? prefix, SimpleNameSyntax name) =>
+            prefix is not null && model.GetSymbolInfo(name, ct).Symbol is { } member && IsPathSymbol(member)
+                ? new List<ISymbol>(prefix) { member }
+                : null;
+    }
+
+    private static bool IsPathSymbol(ISymbol symbol) =>
+        symbol is ILocalSymbol or IParameterSymbol or IFieldSymbol or IPropertySymbol { IsIndexer: false } or INamespaceOrTypeSymbol;
+
+    private static bool SamePath(List<ISymbol>? a, List<ISymbol> b) =>
+        a is not null && a.Count == b.Count && a.Zip(b, (x, y) => SymbolEqualityComparer.Default.Equals(x, y)).All(same => same);
+
+    private static bool IsDeclaredWithin(ISymbol symbol, SyntaxNode function) =>
+        symbol.DeclaringSyntaxReferences.Any(reference => reference.SyntaxTree == function.SyntaxTree && function.Span.Contains(reference.Span));
+
+    /// <summary>A lambda or local function can run between the guard and the use.</summary>
+    private static bool IsWrittenInNestedFunction(ISymbol variable, SyntaxNode function, SemanticModel model, CancellationToken ct) =>
+        function.DescendantNodes()
+            .Where(node => node is AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax)
+            .SelectMany(nested => nested.DescendantNodes().OfType<IdentifierNameSyntax>())
+            .Any(identifier => identifier.Identifier.ValueText == variable.Name
+                && IsWrite(identifier)
+                && SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(identifier, ct).Symbol, variable));
+
+    /// <summary>
+    /// Something between the guard (ending at <paramref name="guardEnd"/>) and <paramref name="use"/> may have changed
+    /// the value: a write to <paramref name="variable"/>, or, for anything else, any side effect. A loop that starts
+    /// after the guard repeats its whole body before the use.
+    /// </summary>
+    private static bool IsInvalidated(int guardEnd, ExpressionSyntax use, SyntaxNode function, ISymbol? variable, SemanticModel model, CancellationToken ct)
+    {
+        var end = use.SpanStart;
+        for (var node = use.Parent; node is not null && node != function; node = node.Parent)
+        {
+            if (node is CommonForEachStatementSyntax or ForStatementSyntax or WhileStatementSyntax or DoStatementSyntax
+                && node.SpanStart >= guardEnd && node.Span.End > end)
+            {
+                end = node.Span.End;
+            }
+        }
+
+        if (end <= guardEnd)
+            return false;
+
+        var region = TextSpan.FromBounds(guardEnd, end);
+        foreach (var node in function.DescendantNodes(region, n => n is not (AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax)))
+        {
+            if (!region.Contains(node.Span))
+                continue;
+
+            var invalidates = variable is null
+                ? IsSideEffect(node)
+                : node is IdentifierNameSyntax identifier
+                    && identifier.Identifier.ValueText == variable.Name
+                    && IsWrite(identifier)
+                    && SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(identifier, ct).Symbol, variable);
+            if (invalidates)
+                return true;
+        }
+
+        return false;
+    }
+
+    private static bool IsSideEffect(SyntaxNode node)
+    {
+        switch (node.Kind())
+        {
+            case SyntaxKind.InvocationExpression:
+            case SyntaxKind.ObjectCreationExpression:
+            case SyntaxKind.ImplicitObjectCreationExpression:
+            case SyntaxKind.AwaitExpression:
+            case SyntaxKind.PreIncrementExpression:
+            case SyntaxKind.PreDecrementExpression:
+            case SyntaxKind.PostIncrementExpression:
+            case SyntaxKind.PostDecrementExpression:
+            case SyntaxKind.YieldReturnStatement:
+            case SyntaxKind.ForEachStatement:
+            case SyntaxKind.ForEachVariableStatement:
+            case SyntaxKind.QueryExpression:
+                return true;
+            default:
+                return node is AssignmentExpressionSyntax;
+        }
     }
 
     private static SyntaxNode? Scope(SyntaxNode declaration)
@@ -259,13 +643,17 @@ internal static class NullabilityProof
         return null;
     }
 
+    private static SyntaxNode SkipParentheses(SyntaxNode node)
+    {
+        while (node.Parent is ParenthesizedExpressionSyntax)
+            node = node.Parent;
+        return node;
+    }
+
     private static ExpressionSyntax Unwrap(ExpressionSyntax expression)
     {
         while (expression is ParenthesizedExpressionSyntax paren)
             expression = paren.Expression;
         return expression;
     }
-
-    private static bool RefKeyword(this AssignmentExpressionSyntax assignment) =>
-        assignment.Right is RefExpressionSyntax;
 }
