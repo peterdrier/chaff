@@ -1,0 +1,15 @@
+<Project>
+  <!--
+    <ChaffPreset> picks a severity preset: default (or unset), warn, strict, or error.
+    NuGet imports this file before the project body, so nothing here reads ChaffPreset into a property:
+    item conditions and target conditions are evaluated after every property, including ones set in the .csproj.
+  -->
+  <ItemGroup Condition="'$(ChaffPreset)' == 'warn' or '$(ChaffPreset)' == 'strict' or '$(ChaffPreset)' == 'error'">
+    <GlobalAnalyzerConfigFiles Include="$(MSBuildThisFileDirectory)config/$(ChaffPreset.ToLowerInvariant()).globalconfig" />
+  </ItemGroup>
+
+  <Target Name="_ChaffValidatePreset" BeforeTargets="CoreCompile"
+          Condition="'$(ChaffPreset)' != '' and '$(ChaffPreset)' != 'default' and '$(ChaffPreset)' != 'warn' and '$(ChaffPreset)' != 'strict' and '$(ChaffPreset)' != 'error'">
+    <Error Code="CHAFF001" Text="ChaffPreset '$(ChaffPreset)' is not a Chaff preset. Use default, warn, strict, or error." />
+  </Target>
+</Project>
