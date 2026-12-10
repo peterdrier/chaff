@@ -266,24 +266,26 @@ internal static class NullabilityProof
         if (target is null || target.Count == 0)
             return false;
 
-        var guardEnds = new List<int>();
+        var guards = new List<(int End, SyntaxNode? SurvivingBranch)>();
         SyntaxNode child = use;
         var node = use.Parent;
         for (; node is not null && !IsFunctionBoundary(node); child = node, node = node.Parent)
-            CollectGuards(node, child, target, model, depth, ct, guardEnds);
+            CollectGuards(node, child, target, model, depth, ct, guards);
 
         // A `goto` can reach a label without passing the guard.
-        if (node is null || guardEnds.Count == 0 || node.DescendantNodes().OfType<LabeledStatementSyntax>().Any())
+        if (node is null || guards.Count == 0 || node.DescendantNodes().OfType<LabeledStatementSyntax>().Any())
             return false;
 
         var function = node;
         var variable = target.Count == 1 && target[0] is ILocalSymbol or IParameterSymbol && IsDeclaredWithin(target[0], function)
             ? target[0]
             : null;
-        if (variable is not null && IsWrittenInNestedFunction(variable, function, model, ct))
+        if (variable is not null && IsAliasedOrWrittenInNestedFunction(variable, function, model, ct))
             return false;
 
-        return guardEnds.Any(start => !IsInvalidated(start, use, function, variable, model, ct));
+        return guards.Any(guard =>
+            (guard.SurvivingBranch is null || !HasInvalidation(guard.SurvivingBranch, guard.SurvivingBranch.Span, variable, model, ct))
+            && !IsInvalidated(guard.End, use, function, variable, model, ct));
     }
 
     private static bool IsFunctionBoundary(SyntaxNode node) =>
@@ -295,65 +297,80 @@ internal static class NullabilityProof
             or CompilationUnitSyntax;
 
     /// <summary>Adds the end of every guard that <paramref name="node"/> places before <paramref name="child"/>.</summary>
-    private static void CollectGuards(SyntaxNode node, SyntaxNode child, List<ISymbol> target, SemanticModel model, int depth, CancellationToken ct, List<int> guardEnds)
+    private static void CollectGuards(SyntaxNode node, SyntaxNode child, List<ISymbol> target, SemanticModel model, int depth, CancellationToken ct, List<(int End, SyntaxNode? SurvivingBranch)> guards)
     {
         switch (node)
         {
             case IfStatementSyntax ifStatement when child == ifStatement.Statement || child == ifStatement.Else:
                 if (Implies(ifStatement.Condition, child == ifStatement.Statement, target, model, ct))
-                    guardEnds.Add(ifStatement.Condition.Span.End);
+                    guards.Add((ifStatement.Condition.Span.End, null));
                 break;
 
             case WhileStatementSyntax whileStatement when child == whileStatement.Statement:
                 if (Implies(whileStatement.Condition, true, target, model, ct))
-                    guardEnds.Add(whileStatement.Condition.Span.End);
+                    guards.Add((whileStatement.Condition.Span.End, null));
                 break;
 
             case ConditionalExpressionSyntax conditional when child == conditional.WhenTrue || child == conditional.WhenFalse:
                 if (Implies(conditional.Condition, child == conditional.WhenTrue, target, model, ct))
-                    guardEnds.Add(conditional.Condition.Span.End);
+                    guards.Add((conditional.Condition.Span.End, null));
                 break;
 
             case BinaryExpressionSyntax logical when child == logical.Right
                 && (logical.IsKind(SyntaxKind.LogicalAndExpression) || logical.IsKind(SyntaxKind.LogicalOrExpression)):
                 if (Implies(logical.Left, logical.IsKind(SyntaxKind.LogicalAndExpression), target, model, ct))
-                    guardEnds.Add(logical.Left.Span.End);
+                    guards.Add((logical.Left.Span.End, null));
                 break;
 
             case BlockSyntax block:
-                CollectStatementGuards(block.Statements, child, target, model, depth, ct, guardEnds);
+                CollectStatementGuards(block.Statements, child, target, model, depth, ct, guards);
                 break;
 
             case SwitchSectionSyntax section:
-                CollectStatementGuards(section.Statements, child, target, model, depth, ct, guardEnds);
+                CollectStatementGuards(section.Statements, child, target, model, depth, ct, guards);
                 break;
         }
     }
 
-    private static void CollectStatementGuards(SyntaxList<StatementSyntax> statements, SyntaxNode child, List<ISymbol> target, SemanticModel model, int depth, CancellationToken ct, List<int> guardEnds)
+    private static void CollectStatementGuards(SyntaxList<StatementSyntax> statements, SyntaxNode child, List<ISymbol> target, SemanticModel model, int depth, CancellationToken ct, List<(int End, SyntaxNode? SurvivingBranch)> guards)
     {
         if (child is not StatementSyntax statement)
             return;
 
         for (var i = statements.IndexOf(statement) - 1; i >= 0; i--)
         {
-            if (IsStatementGuard(statements[i], target, model, depth, ct))
-                guardEnds.Add(statements[i].Span.End);
+            if (TryGetStatementGuard(statements[i], target, model, depth, ct, out var survivingBranch))
+                guards.Add((statements[i].Span.End, survivingBranch));
         }
     }
 
     /// <summary>
     /// After <paramref name="statement"/> completes normally, <paramref name="target"/> is non-null:
     /// `if (x == null) return;`, `_ = x ?? throw ...;`, `x = new T();`, `x ??= new T();`.
+    /// When an early-exit <c>if</c> has a surviving branch, <paramref name="survivingBranch"/> is returned so the
+    /// caller can check that branch for invalidating writes or side effects.
     /// </summary>
-    private static bool IsStatementGuard(StatementSyntax statement, List<ISymbol> target, SemanticModel model, int depth, CancellationToken ct)
+    private static bool TryGetStatementGuard(StatementSyntax statement, List<ISymbol> target, SemanticModel model, int depth, CancellationToken ct, out SyntaxNode? survivingBranch)
     {
+        survivingBranch = null;
         switch (statement)
         {
             case IfStatementSyntax ifStatement:
-                return (Implies(ifStatement.Condition, false, target, model, ct) && !EndPointIsReachable(ifStatement.Statement, model))
-                    || (ifStatement.Else is { } elseClause && Implies(ifStatement.Condition, true, target, model, ct)
-                        && !EndPointIsReachable(elseClause.Statement, model));
+                if (Implies(ifStatement.Condition, false, target, model, ct) && !EndPointIsReachable(ifStatement.Statement, model))
+                {
+                    survivingBranch = ifStatement.Else?.Statement;
+                    return true;
+                }
+
+                if (ifStatement.Else is { } elseClause
+                    && Implies(ifStatement.Condition, true, target, model, ct)
+                    && !EndPointIsReachable(elseClause.Statement, model))
+                {
+                    survivingBranch = ifStatement.Statement;
+                    return true;
+                }
+
+                return false;
 
             case ExpressionStatementSyntax { Expression: var expression }:
                 return IsThrowCoalesce(expression, target, model, ct)
@@ -557,14 +574,41 @@ internal static class NullabilityProof
     private static bool IsDeclaredWithin(ISymbol symbol, SyntaxNode function) =>
         symbol.DeclaringSyntaxReferences.Any(reference => reference.SyntaxTree == function.SyntaxTree && function.Span.Contains(reference.Span));
 
-    /// <summary>A lambda or local function can run between the guard and the use.</summary>
-    private static bool IsWrittenInNestedFunction(ISymbol variable, SyntaxNode function, SemanticModel model, CancellationToken ct) =>
-        function.DescendantNodes()
-            .Where(node => node is AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax)
-            .SelectMany(nested => nested.DescendantNodes().OfType<IdentifierNameSyntax>())
-            .Any(identifier => identifier.Identifier.ValueText == variable.Name
-                && IsWrite(identifier)
-                && SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(identifier, ct).Symbol, variable));
+    /// <summary>
+    /// A lambda or local function can write <paramref name="variable"/> out of order, and a <c>ref</c> alias
+    /// (<c>ref var alias = ref x</c> or a <c>ref</c> argument) lets later code mutate it through another name.
+    /// </summary>
+    private static bool IsAliasedOrWrittenInNestedFunction(ISymbol variable, SyntaxNode function, SemanticModel model, CancellationToken ct)
+    {
+        foreach (var identifier in function.DescendantNodes().OfType<IdentifierNameSyntax>())
+        {
+            if (identifier.Identifier.ValueText != variable.Name)
+                continue;
+
+            var node = SkipParentheses(identifier);
+            var isRefAlias = node.Parent is RefExpressionSyntax
+                || (node.Parent is ArgumentSyntax argument && argument.RefKindKeyword.IsKind(SyntaxKind.RefKeyword));
+            var isNestedWrite = !isRefAlias && IsWrite(identifier) && IsInsideNestedFunction(identifier, function);
+            if ((isRefAlias || isNestedWrite)
+                && SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(identifier, ct).Symbol, variable))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsInsideNestedFunction(SyntaxNode node, SyntaxNode enclosingFunction)
+    {
+        for (var current = node.Parent; current is not null && current != enclosingFunction; current = current.Parent)
+        {
+            if (current is AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax)
+                return true;
+        }
+
+        return false;
+    }
 
     /// <summary>
     /// Something between the guard (ending at <paramref name="guardEnd"/>) and <paramref name="use"/> may have changed
@@ -583,11 +627,12 @@ internal static class NullabilityProof
             }
         }
 
-        if (end <= guardEnd)
-            return false;
+        return end > guardEnd && HasInvalidation(function, TextSpan.FromBounds(guardEnd, end), variable, model, ct);
+    }
 
-        var region = TextSpan.FromBounds(guardEnd, end);
-        foreach (var node in function.DescendantNodes(region, n => n is not (AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax)))
+    private static bool HasInvalidation(SyntaxNode root, TextSpan region, ISymbol? variable, SemanticModel model, CancellationToken ct)
+    {
+        foreach (var node in root.DescendantNodesAndSelf(region, n => n is not (AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax)))
         {
             if (!region.Contains(node.Span))
                 continue;

@@ -690,6 +690,63 @@ public class RedundantNullCoalescingTests
         return Test(source).RunAsync();
     }
 
+    [Fact]
+    public Task EarlyExitIf_WithMutatingSurvivingBranch_AndRefAliasedLocal_AreNotTrusted()
+    {
+        const string source = """
+            #nullable enable
+            public class Service
+            {
+                private string? _name;
+
+                public string? SurvivingElseWritesLocal()
+                {
+                    string? x = "ok";
+                    if (x == null)
+                        return null;
+                    else
+                        x = null!;
+                    return x?.Trim();
+                }
+
+                public string? SurvivingThenWritesLocal()
+                {
+                    string? x = "ok";
+                    if (x != null)
+                        x = null!;
+                    else
+                        return null;
+                    return x?.Trim();
+                }
+
+                public string? SurvivingElseMutatesProperty()
+                {
+                    if (_name == null)
+                        return null;
+                    else
+                        Reset();
+                    return _name?.Trim();
+                }
+
+                public string? RefAliasMutatesGuardedLocal()
+                {
+                    string? x = "ok";
+                    ref string? alias = ref x;
+                    if (x != null)
+                    {
+                        alias = null;
+                        return x?.Trim();
+                    }
+
+                    return null;
+                }
+
+                private void Reset() => _name = null;
+            }
+            """;
+        return Test(source).RunAsync();
+    }
+
     private static CSharpCodeFixTest<RedundantNullCoalescingAnalyzer, EmptyCodeFixProvider, DefaultVerifier> Test(string source) =>
         new() { TestCode = source };
 }
