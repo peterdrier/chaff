@@ -131,7 +131,7 @@ public sealed class RedundantDocAnalyzer : DiagnosticAnalyzer
 
     /// <summary>Removes template phrases ("Gets or sets", GhostDoc's "[bracketed words]") from normalized prose.</summary>
     internal static string StripBoilerplate(string normalizedProse) =>
-        BoilerplatePhrases.Replace(GhostDocPhrase.Replace(normalizedProse, " "), " ");
+        BoilerplatePhrases.Replace(normalizedProse.IndexOf('[') >= 0 ? GhostDocPhrase.Replace(normalizedProse, " ") : normalizedProse, " ");
 
     internal static bool IsJudgedTag(string tag) => tag is "summary" or "param" or "typeparam" or "returns" or "value";
 
@@ -147,7 +147,36 @@ public sealed class RedundantDocAnalyzer : DiagnosticAnalyzer
         /// <summary>The identifiers whose word stems and numbers the declaration supplies.</summary>
         public List<string> Sources { get; } = new();
 
+        /// <summary>Identifiers a compound word in the prose may come from.</summary>
         public List<string> RawIdentifiers { get; } = new();
+
+        // Types whose display strings are identifiers too, and with IsSource a source of known words. A display string
+        // is built only when a word or compound is not found elsewhere.
+        private readonly List<(ITypeSymbol Type, bool IsSource)> _types = new();
+        private readonly List<string?> _displays = new();
+
+        public void AddType(ITypeSymbol type, bool isSource)
+        {
+            _types.Add((type, isSource));
+            _displays.Add(null);
+        }
+
+        private string Display(int index) =>
+            _displays[index] ??= _types[index].Type.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat);
+
+        public bool MatchesIdentifier(string compound)
+        {
+            if (MatchesAnyIdentifier(RawIdentifiers, compound))
+                return true;
+
+            for (var i = 0; i < _types.Count; i++)
+            {
+                if (Display(i).IndexOf(compound, StringComparison.OrdinalIgnoreCase) >= 0)
+                    return true;
+            }
+
+            return false;
+        }
 
         // A stem is a prefix of its lower-cased word, so a source holding the stem contains it, ignoring case (words
         // are ASCII). The substring test skips splitting the sources that cannot match.
@@ -158,18 +187,36 @@ public sealed class RedundantDocAnalyzer : DiagnosticAnalyzer
 
             foreach (var source in Sources)
             {
-                if (source.IndexOf(stem, StringComparison.OrdinalIgnoreCase) >= 0 && Array.IndexOf(_cache.Words(source).Stems, stem) >= 0)
+                if (HasStem(source, stem))
+                    return true;
+            }
+
+            for (var i = 0; i < _types.Count; i++)
+            {
+                if (_types[i].IsSource && HasStem(Display(i), stem))
                     return true;
             }
 
             return false;
         }
 
+        private bool HasStem(string source, string stem) =>
+            source.IndexOf(stem, StringComparison.OrdinalIgnoreCase) >= 0 && Array.IndexOf(_cache.Words(source).Stems, stem) >= 0;
+
+        private bool HasNumber(string source, string number) =>
+            source.IndexOf(number, StringComparison.Ordinal) >= 0 && Array.IndexOf(_cache.Words(source).Numbers, number) >= 0;
+
         public bool KnowsNumber(string number)
         {
             foreach (var source in Sources)
             {
-                if (source.IndexOf(number, StringComparison.Ordinal) >= 0 && Array.IndexOf(_cache.Words(source).Numbers, number) >= 0)
+                if (HasNumber(source, number))
+                    return true;
+            }
+
+            for (var i = 0; i < _types.Count; i++)
+            {
+                if (_types[i].IsSource && HasNumber(Display(i), number))
                     return true;
             }
 
@@ -184,12 +231,17 @@ public sealed class RedundantDocAnalyzer : DiagnosticAnalyzer
         if (content.IndexOf("<inheritdoc", StringComparison.Ordinal) >= 0 || content.IndexOf("<include", StringComparison.Ordinal) >= 0)
             return false;
 
-        var strippedExterior = Exterior.Replace(content, " ");
-        var proseWithRefs = Tag.Replace(Reference.Replace(strippedExterior, " $1 "), " ");
+        // Each regex runs only when the text holds the literal it needs ("///", "<", "/>").
+        var strippedExterior = content.IndexOf("///", StringComparison.Ordinal) >= 0 ? Exterior.Replace(content, " ") : content;
+        var hasTags = strippedExterior.IndexOf('<') >= 0;
 
-        var proseWithoutRefs = Tag.Replace(strippedExterior, " ").Replace("&lt;", "<").Replace("&gt;", ">");
+        var proseWithoutRefs = (hasTags ? Tag.Replace(strippedExterior, " ") : strippedExterior).Replace("&lt;", "<").Replace("&gt;", ">");
         if (proseWithoutRefs.IndexOfAny(Symbols) >= 0)
             return false;
+
+        var proseWithRefs = !hasTags
+            ? strippedExterior
+            : Tag.Replace(strippedExterior.IndexOf("/>", StringComparison.Ordinal) >= 0 ? Reference.Replace(strippedExterior, " $1 ") : strippedExterior, " ");
 
         if (tag is "returns" or "value" && TaskBoilerplate.IsMatch(proseWithRefs))
             return true;
@@ -212,7 +264,7 @@ public sealed class RedundantDocAnalyzer : DiagnosticAnalyzer
         if (WordTokenizer.ContainsRouteOrUrl(prose))
             return false;
 
-        var proseNoBoilerplate = BoilerplatePhrases.Replace(GhostDocPhrase.Replace(prose, " "), " ");
+        var proseNoBoilerplate = StripBoilerplate(prose);
 
         var key = tag is "param" or "typeparam" ? tag + ":" + documentedParamName : tag;
         if (!cache.TryGetValue(key, out var words))
@@ -221,12 +273,10 @@ public sealed class RedundantDocAnalyzer : DiagnosticAnalyzer
             cache[key] = words;
         }
 
-        var rawIdentifiers = words.RawIdentifiers;
-
         // A concrete PascalCase/camelCase compound identifier not present in the declaration is novel info.
         foreach (var compound in WordTokenizer.CompoundIdentifiers(proseNoBoilerplate))
         {
-            if (!MatchesAnyIdentifier(rawIdentifiers, compound))
+            if (!words.MatchesIdentifier(compound))
                 return false;
         }
 
@@ -269,24 +319,24 @@ public sealed class RedundantDocAnalyzer : DiagnosticAnalyzer
                 foreach (var parameter in parameters)
                 {
                     AddRaw(rawIdentifiers, sources, parameter.Name);
-                    AddTypeName(rawIdentifiers, null, parameter.Type);
+                    AddTypeName(words, parameter.Type, isSource: false);
                 }
 
                 effectiveType = GetMemberValueType(symbol);
-                AddTypeName(rawIdentifiers, null, effectiveType);
+                AddTypeName(words, effectiveType, isSource: false);
                 break;
 
             case "param":
             case "typeparam":
                 AddRaw(rawIdentifiers, sources, documentedParamName);
                 effectiveType = documentedParam?.Type;
-                AddTypeName(rawIdentifiers, sources, effectiveType);
+                AddTypeName(words, effectiveType, isSource: true);
                 break;
 
             default:
                 AddRaw(rawIdentifiers, sources, symbol.Name);
                 effectiveType = GetMemberValueType(symbol);
-                AddTypeName(rawIdentifiers, sources, effectiveType);
+                AddTypeName(words, effectiveType, isSource: true);
                 break;
         }
 
@@ -298,6 +348,9 @@ public sealed class RedundantDocAnalyzer : DiagnosticAnalyzer
 
     private static bool HasDistinctSeeReference(ISymbol symbol, string tag, IParameterSymbol? documentedParam, string content)
     {
+        if (content.IndexOf("<see", StringComparison.Ordinal) < 0)
+            return false;
+
         var matches = SeeCref.Matches(content);
         if (matches.Count == 0)
             return false;
@@ -584,16 +637,14 @@ public sealed class RedundantDocAnalyzer : DiagnosticAnalyzer
             rawIdentifiers.Add(containing.Name.Substring(1));
     }
 
-    /// <summary>Adds the type's name and display string as identifiers, and with <paramref name="sources"/> its words as known words.</summary>
-    private static void AddTypeName(List<string> rawIdentifiers, List<string>? sources, ITypeSymbol? type)
+    /// <summary>Adds the type's name and display string as identifiers, and with <paramref name="isSource"/> its words as known words.</summary>
+    private static void AddTypeName(KnownWords words, ITypeSymbol? type, bool isSource)
     {
         if (type is null)
             return;
 
-        var display = type.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat);
-        rawIdentifiers.Add(display);
-        rawIdentifiers.Add(type.Name);
-        sources?.Add(display);
+        words.RawIdentifiers.Add(type.Name);
+        words.AddType(type, isSource);
     }
 
     private static void AddRaw(List<string> rawIdentifiers, List<string> sources, string? identifier)
@@ -605,7 +656,7 @@ public sealed class RedundantDocAnalyzer : DiagnosticAnalyzer
         sources.Add(identifier!);
     }
 
-    internal static bool MatchesAnyIdentifier(List<string> rawIdentifiers, string compound)
+    private static bool MatchesAnyIdentifier(List<string> rawIdentifiers, string compound)
     {
         foreach (var raw in rawIdentifiers)
         {

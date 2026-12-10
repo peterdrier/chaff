@@ -16,6 +16,8 @@ internal static class WordTokenizer
     private static readonly Regex CompoundIdentifierPattern = new(@"\b(?:[A-Za-z][a-z0-9]*[A-Z][A-Za-z0-9]*|[A-Z]{2,}[a-z][A-Za-z0-9]*)\b", Options);
     private static readonly Regex RouteOrUrlPattern = new(@"https?://\S+|(?:^|[\s(`""'\[])/[A-Za-z0-9_{}~-]+|(?:^|[^&])#[A-Za-z0-9_-]+", Options | RegexOptions.IgnoreCase);
 
+    private static readonly char[] RouteOrUrlChars = { '/', '#' };
+
     private static readonly HashSet<string> BaseFillerWords = new(new[]
     {
         "a", "an", "the", "this", "that", "of", "for", "to", "in", "on", "by", "with", "from", "as", "at",
@@ -35,10 +37,11 @@ internal static class WordTokenizer
     public static string NormalizeText(string text)
     {
         var normalized = text.Replace('\u2019', '\'').Replace('\u2018', '\'');
-        return Possessive.Replace(normalized, "");
+        return normalized.IndexOf("'s", StringComparison.Ordinal) >= 0 ? Possessive.Replace(normalized, "") : normalized;
     }
 
-    public static bool ContainsRouteOrUrl(string text) => RouteOrUrlPattern.IsMatch(text);
+    // Every alternative of the pattern holds a '/' or a '#'.
+    public static bool ContainsRouteOrUrl(string text) => text.IndexOfAny(RouteOrUrlChars) >= 0 && RouteOrUrlPattern.IsMatch(text);
 
     public static IEnumerable<string> Words(string text)
     {

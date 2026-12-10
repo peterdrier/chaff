@@ -155,7 +155,7 @@ internal static class InheritedDocs
         foreach (var compound in WordTokenizer.CompoundIdentifiers(prose))
         {
             if (baseRaw.IndexOf(compound, StringComparison.OrdinalIgnoreCase) < 0
-                && !RedundantDocAnalyzer.MatchesAnyIdentifier(declaration.RawIdentifiers, compound))
+                && !declaration.MatchesIdentifier(compound))
                 return false;
         }
 
