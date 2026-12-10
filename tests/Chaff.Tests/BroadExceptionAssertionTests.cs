@@ -236,9 +236,80 @@ public class BroadExceptionAssertionTests
                 await [|asyncAct.Should().ThrowAsync<InvalidOperationException>()|].WithMessage("**");
                 act.Should().Throw<InvalidOperationException>().WithMessage("*").WithParameterName("id");
                 act.Should().Throw<InvalidOperationException>().WithMessage("*closed*");
+                var discarded = [|act.Should().Throw<InvalidOperationException>()|].WithMessage("*");
+                _ = discarded;
                 var kept = act.Should().Throw<InvalidOperationException>().WithMessage("*");
-                _ = kept;
+                _ = kept.Which.Message;
             }
+        }
+        """).RunAsync();
+
+    [Fact]
+    public Task CapturedExceptionsNeverRead_AreFlagged() => Test(
+        Stubs + """
+        public class ServiceTests
+        {
+            public async Task Assertions(int mode)
+            {
+                Action act = () => { };
+                Func<Task> asyncAct = () => Task.CompletedTask;
+
+                var ex = [|Assert.Throws<InvalidOperationException>(act)|];
+                var asyncEx = await [|Assert.ThrowsAsync<ArgumentException>(asyncAct)|];
+                var discarded = [|Assert.Throws<Exception>(act)|];
+                _ = discarded;
+                var fluent = await [|asyncAct.Should().ThrowAsync<InvalidOperationException>()|];
+                var plain = [|act.Should().Throw<NotSupportedException>()|];
+
+                switch (mode)
+                {
+                    case 1:
+                        var inSwitch = [|Assert.Throws<InvalidOperationException>(act)|];
+                        break;
+                }
+            }
+        }
+        """).RunAsync();
+
+    [Fact]
+    public Task CapturedExceptionsThatAreRead_AreKept() => Test(
+        Stubs + """
+        public class ServiceTests
+        {
+            public async Task<Exception> Assertions(int mode)
+            {
+                Action act = () => { };
+                Func<Task> asyncAct = () => Task.CompletedTask;
+
+                var message = Assert.Throws<InvalidOperationException>(act);
+                Check(message.Message);
+                var passed = await Assert.ThrowsAsync<ArgumentException>(asyncAct);
+                Check(passed);
+                var captured = Assert.Throws<Exception>(act);
+                Action later = () => Check(captured);
+                var named = Assert.Throws<InvalidOperationException>(act);
+                Check(nameof(named));
+                var fluent = await asyncAct.Should().ThrowAsync<InvalidOperationException>();
+                Check(fluent.Which);
+                var overwritten = Assert.Throws<InvalidOperationException>(act);
+                overwritten = null!;
+
+                switch (mode)
+                {
+                    case 1:
+                        var inSwitch = Assert.Throws<InvalidOperationException>(act);
+                        break;
+                    case 2:
+                        inSwitch = null!;
+                        Check(inSwitch);
+                        break;
+                }
+
+                var returned = Assert.Throws<InvalidOperationException>(act);
+                return returned;
+            }
+
+            private static void Check(object value) { }
         }
         """).RunAsync();
 
