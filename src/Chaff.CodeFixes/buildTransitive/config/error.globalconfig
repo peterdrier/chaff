@@ -1,4 +1,4 @@
-# Chaff preset 'error': default-on rules (SLOP0001-SLOP0012) at error.
+# Chaff preset 'error': default-on rules (SLOP0001-SLOP0012, SLOP0015-SLOP0017) at error.
 # global_level -100 lets any .editorconfig or repository .globalconfig override these lines.
 is_global = true
 global_level = -100
@@ -15,3 +15,6 @@ dotnet_diagnostic.SLOP0009.severity = error
 dotnet_diagnostic.SLOP0010.severity = error
 dotnet_diagnostic.SLOP0011.severity = error
 dotnet_diagnostic.SLOP0012.severity = error
+dotnet_diagnostic.SLOP0015.severity = error
+dotnet_diagnostic.SLOP0016.severity = error
+dotnet_diagnostic.SLOP0017.severity = error

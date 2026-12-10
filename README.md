@@ -32,10 +32,10 @@ Chaff is a development dependency (`PrivateAssets="all"`): it runs at build time
 
 | `ChaffPreset` | Effect |
 |---|---|
-| `default` or unset | SLOP0001–SLOP0012 at `suggestion`; SLOP0013 and SLOP0014 off |
-| `warn` | SLOP0001–SLOP0012 at `warning`; SLOP0013 and SLOP0014 off |
+| `default` or unset | Default-on rules (SLOP0001–SLOP0012, SLOP0015–SLOP0017) at `suggestion`; SLOP0013 and SLOP0014 off |
+| `warn` | Default-on rules (SLOP0001–SLOP0012, SLOP0015–SLOP0017) at `warning`; SLOP0013 and SLOP0014 off |
 | `strict` | Every rule, including SLOP0013 and SLOP0014, at `warning` |
-| `error` | SLOP0001–SLOP0012 at `error`; SLOP0013 and SLOP0014 off |
+| `error` | Default-on rules (SLOP0001–SLOP0012, SLOP0015–SLOP0017) at `error`; SLOP0013 and SLOP0014 off |
 
 A preset is a `.globalconfig` at `global_level = -100`, so any `.editorconfig` or `.globalconfig` severity in your repository overrides it. An unknown value fails the build with `CHAFF001`.
 

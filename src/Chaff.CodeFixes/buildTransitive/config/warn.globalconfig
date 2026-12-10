@@ -14,3 +14,6 @@ dotnet_diagnostic.SLOP0009.severity = warning
 dotnet_diagnostic.SLOP0010.severity = warning
 dotnet_diagnostic.SLOP0011.severity = warning
 dotnet_diagnostic.SLOP0012.severity = warning
+dotnet_diagnostic.SLOP0015.severity = warning
+dotnet_diagnostic.SLOP0016.severity = warning
+dotnet_diagnostic.SLOP0017.severity = warning
