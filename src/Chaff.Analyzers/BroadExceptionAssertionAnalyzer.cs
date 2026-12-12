@@ -21,7 +21,7 @@ public sealed class BroadExceptionAssertionAnalyzer : DiagnosticAnalyzer
         defaultSeverity: DiagnosticSeverity.Info,
         isEnabledByDefault: true,
         helpLinkUri: HelpLinks.For(DiagnosticId),
-        description: "Checking only that a broad BCL exception type was thrown passes for unrelated failures; capture the exception or chain a message/predicate assertion. " +
+        description: "Checking only that a broad BCL exception type was thrown passes for unrelated failures; read the captured exception or chain a message/predicate assertion. A captured exception that is never read checks nothing. " +
             "When the test itself injects an exception of that type (Throws, ThrowsAsync, Task.FromException), the message suggests asserting it is that same instance. " +
             "A test that injects only the type, through a stub's Throws<T>(), has nothing more to check and is not reported. .WithMessage(\"*\") checks nothing.");
 
@@ -213,7 +213,13 @@ public sealed class BroadExceptionAssertionAnalyzer : DiagnosticAnalyzer
         if (current.Parent is ExpressionStatementSyntax)
             return true;
 
-        if (current.Parent is AssignmentExpressionSyntax { Left: IdentifierNameSyntax { Identifier.ValueText: "_" } })
+        if (current.Parent is AssignmentExpressionSyntax { Left: var target }
+            && IsDiscardTarget(target, semanticModel, ct))
+            return true;
+
+        // `var ex = Assert.Throws<T>(...);` with `ex` never read checks no more than discarding the result.
+        if (current.Parent is EqualsValueClauseSyntax { Parent: VariableDeclaratorSyntax declarator }
+            && IsUnreadLocal(declarator, semanticModel, ct))
             return true;
 
         if (current.Parent is ArrowExpressionClauseSyntax { Parent: MethodDeclarationSyntax methodDecl })
@@ -225,6 +231,44 @@ public sealed class BroadExceptionAssertionAnalyzer : DiagnosticAnalyzer
 
         return false;
     }
+
+    /// <summary>
+    /// A local declared by <paramref name="declarator"/> (in a plain block or switch section) that nothing in its scope
+    /// mentions, except a `_ = local;` discard. Any other mention, even a write or a nameof, counts as a read.
+    /// </summary>
+    private static bool IsUnreadLocal(VariableDeclaratorSyntax declarator, SemanticModel model, System.Threading.CancellationToken ct)
+    {
+        if (declarator.Parent is not VariableDeclarationSyntax { Parent: LocalDeclarationStatementSyntax statement }
+            || statement.UsingKeyword.IsKind(SyntaxKind.UsingKeyword)
+            || statement.Parent is not (BlockSyntax or SwitchSectionSyntax)
+            || model.GetDeclaredSymbol(declarator, ct) is not ILocalSymbol { DeclaringSyntaxReferences.Length: 1 } local)
+            return false;
+
+        // A switch section's locals are in scope across the whole switch.
+        var scope = statement.Parent is SwitchSectionSyntax section ? section.Parent! : statement.Parent;
+        var name = local.Name;
+        foreach (var node in scope.DescendantNodes())
+        {
+            if (node is not IdentifierNameSyntax identifier || identifier.Identifier.ValueText != name)
+                continue;
+
+            if (!SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(identifier, ct).Symbol, local))
+                continue;
+
+            if (identifier.Parent is AssignmentExpressionSyntax { Left: var target, Parent: ExpressionStatementSyntax } discard
+                && discard.Right == identifier
+                && IsDiscardTarget(target, model, ct))
+                continue;
+
+            return false;
+        }
+
+        return true;
+    }
+
+    private static bool IsDiscardTarget(ExpressionSyntax target, SemanticModel model, System.Threading.CancellationToken ct) =>
+        target is IdentifierNameSyntax { Identifier.ValueText: "_" }
+        && model.GetSymbolInfo(target, ct).Symbol is IDiscardSymbol;
 
     private static bool IsFluentChainedOrAssigned(InvocationExpressionSyntax invocation, SemanticModel semanticModel, System.Threading.CancellationToken ct)
     {
@@ -242,7 +286,7 @@ public sealed class BroadExceptionAssertionAnalyzer : DiagnosticAnalyzer
             return true;
         }
 
-        // Assigned to a non-discard variable, returned from a non-Task/void method, or passed to another method.
+        // Assigned to a variable that is read, returned from a non-Task/void method, or passed to another method.
         if (IsResultDiscarded(invocation, semanticModel, ct))
             return false;
 
