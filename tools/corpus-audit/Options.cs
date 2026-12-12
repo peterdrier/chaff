@@ -8,6 +8,7 @@ internal sealed class Options
           --repos <a,b,...>        Audit only these corpus entries (by name). Default: all.
           --out-dir <dir>          Where summary.md, summary.json and findings-by-rule/ go.
                                    Default: %TEMP%/chaff-corpus-results
+          --compare <report-dir>   Write a findings diff against a previous audit report.
           --work-dir <dir>         Where repos are cloned, and where logs, binlogs and SARIF go.
                                    Default: %TEMP%/chaff-corpus-repos
           --include-opt-in         Also enable the rules that ship disabled (SLOP0013, SLOP0014).
@@ -20,6 +21,7 @@ internal sealed class Options
     public required string Manifest { get; set; }
     public string OutDir { get; set; } = Path.Combine(Path.GetTempPath(), "chaff-corpus-results");
     public string WorkDir { get; set; } = Path.Combine(Path.GetTempPath(), "chaff-corpus-repos");
+    public string? CompareDir { get; set; }
     public HashSet<string>? Repos { get; set; }
     public bool IncludeOptIn { get; set; }
     public string Configuration { get; set; } = "Debug";
@@ -38,6 +40,7 @@ internal sealed class Options
                 case "--repos": options.Repos = new(Value().Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries), StringComparer.OrdinalIgnoreCase); break;
                 case "--out-dir": options.OutDir = Path.GetFullPath(Value()); break;
                 case "--work-dir": options.WorkDir = Path.GetFullPath(Value()); break;
+                case "--compare": options.CompareDir = Path.GetFullPath(Value()); break;
                 case "--include-opt-in": options.IncludeOptIn = true; break;
                 case "--manifest": options.Manifest = Path.GetFullPath(Value()); break;
                 case "--configuration": options.Configuration = Value(); break;

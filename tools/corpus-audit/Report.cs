@@ -6,7 +6,7 @@ namespace CorpusAudit;
 
 internal static class Report
 {
-    public static void Write(Options options, List<Rule> rules, List<RepoResult> results, string chaffVersion, string chaffCommit)
+    public static void Write(Options options, List<Rule> rules, List<RepoResult> results, string chaffVersion, string chaffCommit, string chaffSha256)
     {
         var built = results.Where(r => r.Compilations > 0).ToList();
         var timedLoc = built.Where(r => r.Timing.Compilations > 0).Sum(r => r.Loc);
@@ -48,6 +48,7 @@ internal static class Report
         {
             chaffVersion,
             chaffCommit,
+            chaffSha256,
             generatedUtc = DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss'Z'", CultureInfo.InvariantCulture),
             configuration = options.Configuration,
             includeOptIn = options.IncludeOptIn,
@@ -88,6 +89,7 @@ internal static class Report
         var md = new StringBuilder();
         md.AppendLine("# Chaff corpus audit").AppendLine();
         md.AppendLine($"Chaff {chaffVersion} (`{chaffCommit[..12]}`), {summary.generatedUtc}, configuration {options.Configuration}, opt-in rules {(options.IncludeOptIn ? "enabled" : "disabled")}.").AppendLine();
+        md.AppendLine($"Analyzer DLL SHA-256 `{chaffSha256}`.").AppendLine();
         md.AppendLine($"- **Repos:** {summary.totals.reposBuilt} built, {summary.totals.reposPartial} partial, {summary.totals.reposFailed} failed, of {results.Count}");
         md.AppendLine($"- **Source:** {summary.totals.loc:N0} lines in {summary.totals.csFiles:N0} tracked .cs files; {summary.totals.compilations:N0} compilations");
         md.AppendLine($"- **Findings:** {summary.totals.findings:N0} ({summary.totals.suppressedFindings:N0} suppressed in source, not counted)");
