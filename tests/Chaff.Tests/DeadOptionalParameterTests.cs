@@ -84,6 +84,25 @@ public class DeadOptionalParameterTests
     }
 
     [Fact]
+    public Task ComparesValuesAfterNullableAndBoxingConversions() => Test(
+        """
+        class Service
+        {
+            int Choose(int? x = null) => x ?? 10;
+            object Box(object value = null) => value;
+            void Same(int? [|x|] = null) { }
+            void Exact(double x = 1.0) { }
+            void Call()
+            {
+                Choose(); Choose(default(int));
+                Box(); Box(default(int));
+                Same(); Same(default(int?)); Same(null);
+                Exact(); Exact(1.0000000000000002);
+            }
+        }
+        """).RunAsync();
+
+    [Fact]
     public Task InternalsVisibleTo_LimitsToPrivateMethods() => Test(
         """
         [assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Friend.Tests")]

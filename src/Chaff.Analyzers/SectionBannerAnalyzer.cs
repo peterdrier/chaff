@@ -42,17 +42,19 @@ public sealed class SectionBannerAnalyzer : DiagnosticAnalyzer
             if (!trivia.IsKind(SyntaxKind.SingleLineCommentTrivia))
                 continue;
 
-            var raw = trivia.ToString();
-            if (raw.StartsWith("///", StringComparison.Ordinal) || !EdgeIsDivider(raw))
-                continue;
-
-            // A line fenced only at its end is a banner only when it opens its comment block; otherwise it is the
-            // last line of a wrapped title or of prose that happens to end in a run.
-            if (TryGetTitle(raw.Substring(2), out var title, out var fencedAtStart)
-                && (fencedAtStart || !HasCommentLineAbove(trivia))
-                && !InExemptBlock(trivia))
+            if (IsBanner(trivia, trivia.ToString(), out var title))
                 context.ReportDiagnostic(Diagnostic.Create(Rule, trivia.GetLocation(), title));
         }
+    }
+
+    internal static bool IsBanner(SyntaxTrivia comment, string raw, out string title)
+    {
+        title = "";
+        // A trailing fence can close a preceding line of prose or a wrapped title.
+        return !raw.StartsWith("///", StringComparison.Ordinal) && EdgeIsDivider(raw)
+            && TryGetTitle(raw.Substring(2), out title, out var fencedAtStart)
+            && (fencedAtStart || !HasCommentLineAbove(comment))
+            && !InExemptBlock(comment);
     }
 
     /// <summary>
@@ -165,10 +167,6 @@ public sealed class SectionBannerAnalyzer : DiagnosticAnalyzer
         return false;
     }
 
-    /// <summary>
-    /// Whether the comment sits in a contiguous block of <c>//</c> lines that reads as a license header, a table or a
-    /// diagram, where a fenced line is part of the drawing rather than a section heading.
-    /// </summary>
     private static bool HasCommentLineAbove(SyntaxTrivia comment)
     {
         var list = comment.Token.LeadingTrivia;
@@ -187,16 +185,25 @@ public sealed class SectionBannerAnalyzer : DiagnosticAnalyzer
         return false;
     }
 
-    private static bool InExemptBlock(SyntaxTrivia comment)
+    // Adjacent lines can straddle two tokens when a trailing comment opens a block.
+    internal static bool InExemptBlock(SyntaxTrivia comment)
     {
-        var list = comment.Token.LeadingTrivia;
+        var token = comment.Token;
+        var leading = comment.SpanStart < token.SpanStart;
+        var list = leading ? token.LeadingTrivia : token.TrailingTrivia;
         var index = list.IndexOf(comment);
         if (index < 0)
+            return false;
+
+        if (leading)
         {
-            list = comment.Token.TrailingTrivia;
-            index = list.IndexOf(comment);
-            if (index < 0)
-                return false;
+            var previous = token.GetPreviousToken().TrailingTrivia;
+            index += previous.Count;
+            list = previous.AddRange(list);
+        }
+        else
+        {
+            list = list.AddRange(token.GetNextToken(includeZeroWidth: true).LeadingTrivia);
         }
 
         return IsExemptLine(comment.ToString()) || ScanBlock(list, index, -1) || ScanBlock(list, index, 1);
@@ -218,7 +225,7 @@ public sealed class SectionBannerAnalyzer : DiagnosticAnalyzer
                 continue;
             }
 
-            if (!item.IsKind(SyntaxKind.SingleLineCommentTrivia))
+            if (!item.IsKind(SyntaxKind.SingleLineCommentTrivia) && !item.IsKind(SyntaxKind.MultiLineCommentTrivia))
                 return false;
 
             if (IsExemptLine(item.ToString()))
@@ -233,6 +240,7 @@ public sealed class SectionBannerAnalyzer : DiagnosticAnalyzer
     private static bool IsExemptLine(string comment) =>
         comment.IndexOf("copyright", StringComparison.OrdinalIgnoreCase) >= 0
         || comment.IndexOf("license", StringComparison.OrdinalIgnoreCase) >= 0
+        || comment.IndexOf("licence", StringComparison.OrdinalIgnoreCase) >= 0
         || comment.IndexOfAny(DrawingChars) >= 0
         || comment.IndexOf("+-", StringComparison.Ordinal) >= 0
         || comment.IndexOf("-+", StringComparison.Ordinal) >= 0

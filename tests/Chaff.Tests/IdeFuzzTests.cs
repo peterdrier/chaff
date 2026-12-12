@@ -199,6 +199,22 @@ public class IdeFuzzTests
             #line 1 "other.cs"
             }
             """),
+        ("ShadowedConfigureAwaitOptions.cs", """
+            using System.Threading.Tasks;
+
+            namespace System.Threading.Tasks
+            {
+                public enum ConfigureAwaitOptions : ulong
+                {
+                    ForceYielding = ulong.MaxValue,
+                }
+            }
+
+            public class Consumer
+            {
+                public async Task RunAsync() => await Task.CompletedTask.ConfigureAwait(false);
+            }
+            """),
         ("ModernShapes.cs", """
             using Microsoft.Extensions.Logging;
 

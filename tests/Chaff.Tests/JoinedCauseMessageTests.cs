@@ -38,6 +38,11 @@ public class JoinedCauseMessageTests
                 logger.LogError([|"Access denied or forbidden"|]);
                 logger.LogWarning([|"Tenant not found or does not exist"|]);
                 _ = new InvalidOperationException([|"Queue does not exist or is disabled"|]);
+                _ = new UnauthorizedAccessException([|"Token is invalid/expired"|]);
+                logger.LogError([|"Archive is missing / corrupt"|]);
+                _ = new InvalidOperationException([|"Token is either invalid or expired."|]);
+                _ = new InvalidOperationException([|"Token is not valid or has expired."|]);
+                logger.LogWarning([|"Session expired or no longer valid"|]);
             }
         }
         """).RunAsync();
@@ -58,6 +63,11 @@ public class JoinedCauseMessageTests
                 _ = new InvalidOperationException("Key was revoked; create a new one or contact support.");
                 logger.LogError("File does not exist or is empty");
                 logger.LogError("Permission denied or not requested yet");
+                _ = new ArgumentException("Value must be valid or invalid, not unset.");
+                _ = new ArgumentException("Token is not valid.");
+                _ = new ArgumentException("Token is not validated or missing.");
+                _ = new ArgumentException("Status is missing; see /invalid-tokens for help.");
+                logger.LogError("Path api/expired/items failed");
                 return "Token is invalid or expired.";
             }
         }

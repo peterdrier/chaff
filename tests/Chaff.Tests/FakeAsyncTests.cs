@@ -50,6 +50,10 @@ public class FakeAsyncTests
             public {|#10:async|} Task NonYieldingOptionsAsync() =>
                 await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.None);
 
+            public {|#11:async|} Task<int> ConfiguredGenericTaskAsync() => await Task.FromResult(1).ConfigureAwait(true);
+
+            public {|#12:async|} ValueTask<int> ConfiguredGenericValueTaskAsync() => await ValueTask.FromResult(1).ConfigureAwait(false);
+
             public {|#5:async|} void OnClick(object sender, EventArgs e)
             {
                 Console.WriteLine(sender);
@@ -81,7 +85,43 @@ public class FakeAsyncTests
         Expected(7, "lambda"),
         Expected(8, "lambda"),
         Expected(9, "anonymous method"),
-        Expected(10, "method 'NonYieldingOptionsAsync'")).RunAsync();
+        Expected(10, "method 'NonYieldingOptionsAsync'"),
+        Expected(11, "method 'ConfiguredGenericTaskAsync'"),
+        Expected(12, "method 'ConfiguredGenericValueTaskAsync'")).RunAsync();
+
+    [Fact]
+    public Task ConfigureAwaitOutsideFramework_IsKept() => Test(
+        """
+        using System.Runtime.CompilerServices;
+        using System.Threading.Tasks;
+
+        public static class TaskExtensions
+        {
+            public static YieldAwaitable ConfigureAwait(this Task task, bool yield) => Task.Yield();
+        }
+
+        public class Consumer
+        {
+            public async Task RunAsync() => await Task.CompletedTask.ConfigureAwait(yield: true);
+        }
+        """).RunAsync();
+
+    [Fact]
+    public Task ShadowedConfigureAwaitOptions_DoesNotAffectBooleanProof() => Test(
+        """
+        using System.Threading.Tasks;
+
+        namespace System.Threading.Tasks
+        {
+            public enum ConfigureAwaitOptions : ulong { ForceYielding = ulong.MaxValue }
+        }
+
+        public class Consumer
+        {
+            public {|#0:async|} Task RunAsync() => await Task.CompletedTask.ConfigureAwait(false);
+        }
+        """,
+        Expected(0, "method 'RunAsync'")).RunAsync();
 
     [Fact]
     public Task RealAwaitsIteratorsAndSlop0003Shapes_AreKept() => Test(

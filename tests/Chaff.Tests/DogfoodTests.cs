@@ -8,12 +8,8 @@ namespace Chaff.Tests;
 
 public class DogfoodTests
 {
-    [Fact]
-    public async Task PositiveExamplesCoverEveryRuleAndOtherFilesStayQuiet()
+    private static async Task<ImmutableArray<Diagnostic>> Analyze(IEnumerable<SyntaxTree> trees)
     {
-        var directory = Path.Combine(RuleDocsTests.RepoRoot(), "tests", "Chaff.Dogfood");
-        var trees = Directory.GetFiles(directory, "*.cs").Select(path =>
-            CSharpSyntaxTree.ParseText(File.ReadAllText(path), path: path));
         var runtimeDirectory = Path.GetDirectoryName(typeof(object).Assembly.Location);
         var references = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!)
             .Split(Path.PathSeparator)
@@ -32,7 +28,18 @@ public class DogfoodTests
                 specificDiagnosticOptions: optIns));
         Assert.DoesNotContain(compilation.GetDiagnostics(), diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
 
-        var diagnostics = await compilation.WithAnalyzers(analyzers).GetAnalyzerDiagnosticsAsync();
+        return await compilation.WithAnalyzers(analyzers).GetAnalyzerDiagnosticsAsync();
+    }
+
+    [Fact]
+    public async Task PositiveExamplesCoverEveryRuleAndOtherFilesStayQuiet()
+    {
+        var directory = Path.Combine(RuleDocsTests.RepoRoot(), "tests", "Chaff.Dogfood");
+        var diagnostics = await Analyze(Directory.GetFiles(directory, "*.cs").Select(path =>
+            CSharpSyntaxTree.ParseText(File.ReadAllText(path), path: path)));
+        var fixable = Assert.Single(diagnostics.Where(d => d.Properties.ContainsKey(RewrittenInheritedDocAnalyzer.CoveredByBaseProperty)));
+        Assert.Equal("SLOP0002", fixable.Id);
+        Assert.Equal("/// <summary>Writes progress to the audit stream.</summary>", Source(fixable));
         var actual = diagnostics.Select(diagnostic =>
                 (diagnostic.Id, Path.GetFileName(diagnostic.Location.SourceTree?.FilePath)))
             .OrderBy(item => item.Id, StringComparer.Ordinal);
@@ -58,5 +65,60 @@ public class DogfoodTests
             ("SLOP0017", "PositiveExamples.cs"),
         };
         Assert.Equal(expected, actual);
+    }
+
+    private static string Source(Diagnostic diagnostic) =>
+        diagnostic.Location.SourceTree!.GetText().ToString(diagnostic.Location.SourceSpan);
+
+    [Fact]
+    public async Task ReviewedCorpusCasesKeepTheirExpectedSpansAndHaveNoFix()
+    {
+        // Reduced from corpus.json. Polly's phase label adds no information, but
+        // FluentValidation's single-token heading distinguishes two serializers.
+        var oss = CSharpSyntaxTree.ParseText("""
+            class Serializers
+            {
+                void Check()
+                {
+                    // arrange
+                    var value = new object();
+
+                    // Newtonsoft.Json
+                    var json = Newtonsoft.Json.Serialize(value);
+                }
+            }
+            namespace Newtonsoft { static class Json { public static string Serialize(object value) => ""; } }
+            """, path: "Oss.cs");
+        // Reduced from corpus-ai.json. DotCraft's failure joins causes. Memorizer's
+        // snake_case test name stays within the test budget despite its underscores.
+        var ai = CSharpSyntaxTree.ParseText("""
+            using System;
+            class FactAttribute : Attribute { }
+            class Checks
+            {
+                [Fact]
+                public void Disabled_endpoints_return_404_before_validation_or_storage() { }
+                FormatException Invalid(string field) => new($"Channel '{field}' has an invalid or missing value.");
+            }
+            """, path: "Ai.cs");
+        var overlap = CSharpSyntaxTree.ParseText("""
+            class Cache
+            {
+                void FlushCache() { }
+                void Close()
+                {
+                    // --- Flush cache ---
+                    FlushCache();
+                }
+            }
+            """, path: "Overlap.cs");
+        var diagnostics = await Analyze([oss, ai, overlap]);
+        Assert.All(diagnostics, d => Assert.False(d.Properties.ContainsKey(RewrittenInheritedDocAnalyzer.CoveredByBaseProperty)));
+        Assert.Equal(new[]
+        {
+            ("SLOP0010", "Ai.cs", "$\"Channel '{field}' has an invalid or missing value.\""),
+            ("SLOP0012", "Oss.cs", "// arrange"),
+            ("SLOP0016", "Overlap.cs", "// --- Flush cache ---"),
+        }, diagnostics.OrderBy(d => d.Id, StringComparer.Ordinal).Select(d => (d.Id, d.Location.SourceTree!.FilePath, Source(d))));
     }
 }

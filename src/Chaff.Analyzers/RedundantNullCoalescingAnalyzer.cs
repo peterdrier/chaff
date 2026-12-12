@@ -28,7 +28,8 @@ public sealed class RedundantNullCoalescingAnalyzer : DiagnosticAnalyzer
             "A member, field or parameter is trusted only when it is declared nullable (`T?`) and a C# null check dominates the use; " +
             "a local only when every value assigned to it is proven or inherently non-null, or a check dominates the use. " +
             "`x!`, `Debug.Assert` and attributes such as `[DoesNotReturnIf]` or `[NotNull]` are not checks. " +
-            "A check on a field or property holds until the next call, `await` or assignment.");
+            "A check on a field or property holds until the next call, property/indexer read, `await` or assignment, including later condition operands. " +
+            "User-defined conversions and `new T()` without constraints excluding nullable value types are not proof.");
 
     public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; } = ImmutableArray.Create(Rule);
 

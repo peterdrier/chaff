@@ -40,6 +40,26 @@ public class RewrittenInheritedDocTests
         """).RunAsync();
 
     [Fact]
+    public Task SharedEventSummary_MustSurviveWhenOnlyTheFirstEventImplementsTheContract()
+    {
+        const string source = """
+            using System;
+            public interface ISource
+            {
+                /// <summary>Raised after a successful synchronization.</summary>
+                event Action Updated;
+            }
+            public class Source : ISource
+            {
+                /// <summary>Raised after a successful synchronization.</summary>
+                public event Action Updated, Synced;
+                public void Raise() { Updated?.Invoke(); Synced?.Invoke(); }
+            }
+            """;
+        return Test(source, source).RunAsync();
+    }
+
+    [Fact]
     public Task RewrittenDocs_AreReportedWithoutAFix()
     {
         const string source = Base + """

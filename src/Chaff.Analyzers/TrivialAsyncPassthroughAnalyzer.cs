@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Immutable;
 using System.Linq;
+using System.Threading;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -16,7 +17,7 @@ public sealed class TrivialAsyncPassthroughAnalyzer : DiagnosticAnalyzer
     private static readonly DiagnosticDescriptor Rule = new(
         DiagnosticId,
         title: "Trivial async/await pass-through",
-        messageFormat: "'{0}' only awaits a single expression matching its return type; return the task directly instead of using async/await",
+        messageFormat: "'{0}' only awaits a single expression matching its return type. Returning the task directly can change when exceptions reach callers.",
         category: "Chaff.Async",
         defaultSeverity: DiagnosticSeverity.Info,
         isEnabledByDefault: true,
@@ -38,30 +39,50 @@ public sealed class TrivialAsyncPassthroughAnalyzer : DiagnosticAnalyzer
     {
         context.ConfigureGeneratedCodeAnalysis(GeneratedCodeAnalysisFlags.None);
         context.EnableConcurrentExecution();
-        context.RegisterSyntaxNodeAction(AnalyzeMethod, SyntaxKind.MethodDeclaration);
+        context.RegisterCompilationStartAction(start =>
+        {
+            var taskType = GetReferencedType(start.Compilation, "System.Threading.Tasks.Task");
+            var genericTaskType = GetReferencedType(start.Compilation, "System.Threading.Tasks.Task`1");
+            if (taskType is null && genericTaskType is null)
+                return;
+
+            start.RegisterSyntaxNodeAction(c => AnalyzeMethod(c, taskType, genericTaskType), SyntaxKind.MethodDeclaration);
+        });
     }
 
-    private static void AnalyzeMethod(SyntaxNodeAnalysisContext context)
+    private static void AnalyzeMethod(SyntaxNodeAnalysisContext context, INamedTypeSymbol? taskType, INamedTypeSymbol? genericTaskType)
     {
         var method = (MethodDeclarationSyntax)context.Node;
         var asyncKeyword = method.Modifiers.FirstOrDefault(m => m.IsKind(SyntaxKind.AsyncKeyword));
         if (asyncKeyword == default)
             return;
 
-        if (!TryGetSingleAwait(method, out var awaitExpression, out var isReturnStatement))
-            return;
+        var symbol = GetPassthroughMethod(method, context.SemanticModel, taskType, genericTaskType, context.CancellationToken);
+        if (symbol is not null)
+            context.ReportDiagnostic(Diagnostic.Create(Rule, asyncKeyword.GetLocation(), symbol.Name));
+    }
 
-        if (ContainsNestedAwait(awaitExpression.Expression))
-            return;
+    internal static INamedTypeSymbol? GetReferencedType(Compilation compilation, string metadataName) =>
+        compilation.GetTypeByMetadataName(metadataName) is { } type
+        && !SymbolEqualityComparer.Default.Equals(type.ContainingAssembly, compilation.Assembly)
+            ? type
+            : null;
 
-        var symbol = context.SemanticModel.GetDeclaredSymbol(method, context.CancellationToken);
+    // Both rules use the same eligibility test so a SLOP0003 exemption does not silence SLOP0017.
+    internal static IMethodSymbol? GetPassthroughMethod(
+        MethodDeclarationSyntax method,
+        SemanticModel model,
+        INamedTypeSymbol? taskType,
+        INamedTypeSymbol? genericTaskType,
+        CancellationToken cancellationToken)
+    {
+        if (!TryGetSingleAwait(method, out var awaitExpression, out var isReturnStatement)
+            || ContainsNestedAwait(awaitExpression.Expression))
+            return null;
+
+        var symbol = model.GetDeclaredSymbol(method, cancellationToken);
         if (symbol is null || (method.AttributeLists.Count > 0 && HasFrameworkAttribute(symbol)))
-            return;
-
-        var taskType = context.Compilation.GetTypeByMetadataName("System.Threading.Tasks.Task");
-        var genericTaskType = context.Compilation.GetTypeByMetadataName("System.Threading.Tasks.Task`1");
-        if (taskType is null && genericTaskType is null)
-            return;
+            return null;
 
         var returnType = symbol.ReturnType;
         var isNonGenericTask = taskType is not null && SymbolEqualityComparer.Default.Equals(returnType, taskType);
@@ -70,22 +91,19 @@ public sealed class TrivialAsyncPassthroughAnalyzer : DiagnosticAnalyzer
             && SymbolEqualityComparer.Default.Equals(namedReturn.OriginalDefinition, genericTaskType);
 
         if (!isNonGenericTask && !isGenericTask)
-            return;
+            return null;
 
         // For non-generic Task with `return await expr;`, that's invalid C# anyway; for Task<T> with `await expr;`, also invalid.
         if (isNonGenericTask && isReturnStatement)
-            return;
+            return null;
 
-        var awaitedTypeInfo = context.SemanticModel.GetTypeInfo(awaitExpression.Expression, context.CancellationToken);
+        var awaitedTypeInfo = model.GetTypeInfo(awaitExpression.Expression, cancellationToken);
         if (awaitedTypeInfo.Type is null || awaitedTypeInfo.Type.TypeKind == TypeKind.Error)
-            return;
+            return null;
 
         // Require exact Task / Task<T> match (including nullability) so removing async/await never introduces
         // covariant/implicit conversions or nullability warnings (CS8619), and automatically skips ValueTask and ConfigureAwait.
-        if (!SymbolEqualityComparer.IncludeNullability.Equals(awaitedTypeInfo.Type, returnType))
-            return;
-
-        context.ReportDiagnostic(Diagnostic.Create(Rule, asyncKeyword.GetLocation(), symbol.Name));
+        return SymbolEqualityComparer.IncludeNullability.Equals(awaitedTypeInfo.Type, returnType) ? symbol : null;
     }
 
     private static bool HasFrameworkAttribute(IMethodSymbol method)
@@ -102,7 +120,7 @@ public sealed class TrivialAsyncPassthroughAnalyzer : DiagnosticAnalyzer
         return false;
     }
 
-    internal static bool TryGetSingleAwait(
+    private static bool TryGetSingleAwait(
         MethodDeclarationSyntax method,
         out AwaitExpressionSyntax awaitExpression,
         out bool isReturnStatement)
@@ -110,13 +128,13 @@ public sealed class TrivialAsyncPassthroughAnalyzer : DiagnosticAnalyzer
         awaitExpression = null!;
         isReturnStatement = false;
 
-        if (method.ExpressionBody is { Expression: AwaitExpressionSyntax exprAwait })
+        if (method.ExpressionBody is { Expression: AwaitExpressionSyntax exprAwait } arrow && !HasInactiveBody(arrow))
         {
             awaitExpression = exprAwait;
             return true;
         }
 
-        if (method.Body is { Statements.Count: 1 } body)
+        if (method.Body is { Statements.Count: 1 } body && !HasInactiveBody(body))
         {
             var single = body.Statements[0];
             if (single is ReturnStatementSyntax { Expression: AwaitExpressionSyntax returnAwait })
@@ -136,9 +154,25 @@ public sealed class TrivialAsyncPassthroughAnalyzer : DiagnosticAnalyzer
         return false;
     }
 
+    internal static bool HasInactiveBody(SyntaxNode body, SyntaxToken lambdaArrow = default)
+    {
+        if (lambdaArrow.ContainsDirectives && lambdaArrow.LeadingTrivia.Any(trivia => MarksInactiveBody(trivia, body.Span.End)))
+            return true;
+
+        return body.ContainsDirectives && body.DescendantTrivia().Any(trivia => MarksInactiveBody(trivia, body.Span.End));
+    }
+
+    // With two whole bodies, an inactive later alternative can belong to trivia on the next token after this body.
+    // Follow the active branch's directives so the result does not depend on which #if branch was selected.
+    private static bool MarksInactiveBody(SyntaxTrivia trivia, int bodyEnd) =>
+        trivia.IsKind(SyntaxKind.DisabledTextTrivia)
+        || trivia.GetStructure() is BranchingDirectiveTriviaSyntax { BranchTaken: true } branch
+            && branch.GetRelatedDirectives().Any(related =>
+                related.SpanStart >= bodyEnd && related is BranchingDirectiveTriviaSyntax { BranchTaken: false });
+
     private static bool ContainsNestedAwait(ExpressionSyntax expression)
     {
-        foreach (var node in expression.DescendantNodes(n => n is not AnonymousFunctionExpressionSyntax and not LocalFunctionStatementSyntax))
+        foreach (var node in expression.DescendantNodesAndSelf(n => n is not AnonymousFunctionExpressionSyntax and not LocalFunctionStatementSyntax))
         {
             if (node is AwaitExpressionSyntax)
                 return true;

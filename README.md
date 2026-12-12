@@ -52,11 +52,11 @@ A preset is a `.globalconfig` at `global_level = -100`, so any `.editorconfig` o
 | [SLOP0007](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0007.md) | Naming | None | Sentence-length method or test names, or `And` joining two actions |
 | [SLOP0008](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0008.md) | Structure | None | A hand-written `partial` type split across files |
 | [SLOP0009](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0009.md) | Design | None | A dead speculative optional parameter on a private or internal method |
-| [SLOP0010](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0010.md) | Messages | None | A failure message that joins causes with `or` ("invalid or expired") |
+| [SLOP0010](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0010.md) | Messages | None | A failure message that joins causes with `or` or `/` ("invalid or expired") |
 | [SLOP0011](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0011.md) | Nullability | None | `?? ""` or `?? string.Empty` in an interpolation, or `??`/`?.` on a value flow analysis **proves** non-null |
-| [SLOP0012](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0012.md) | Comments | None | `// Arrange` / `// Act` / `// Assert` labels |
+| [SLOP0012](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0012.md) | Comments | None | `// Arrange` / `// Act` / `// Assert` labels, alone or before text (`// Act - …`) |
 | [SLOP0013](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0013.md) | Comments | None | `#region` / `#endregion`. **Off by default**, opt in |
-| [SLOP0014](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0014.md) | Logging | None | A `catch` that only logs the exception with a fixed message and rethrows. **Off by default**, opt in |
+| [SLOP0014](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0014.md) | Logging | None | A `catch` that only logs the exception, with no runtime context, and rethrows. **Off by default**, opt in |
 | [SLOP0015](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0015.md) | ErrorHandling | None | An empty, uncommented `catch { }` or `catch (Exception) { }` with no `when` filter |
 | [SLOP0016](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0016.md) | Comments | None | A titled section banner such as `// ── Helpers ──` or `// === Validation ===` |
 | [SLOP0017](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0017.md) | Async | **None** (it would change when exceptions surface) | An `async` method or lambda whose every `await` is an already-completed task (`await Task.CompletedTask`) |
@@ -78,7 +78,7 @@ chaff_max_test_words = 10
 
 > **If an autofix could possibly introduce a bug, it does not ship. If a fix can't be made perfect, the rule ships as a diagnostic with no fix.**
 
-SLOP0002 offers a fix for eligible identical single-line XML documentation on a member with one documented base. The other rules are diagnostic-only. For example, deleting comment lines can change `CallerLineNumber`, simplifying an interpolation can change `CallerArgumentExpression`, and removing optional defaults can break other build configurations.
+SLOP0002 offers a fix for eligible identical single-line XML documentation on a member with one documented base. It skips declarations that share a summary across multiple events. The other rules are diagnostic-only. For example, deleting comment lines can change `CallerLineNumber`, simplifying an interpolation can change `CallerArgumentExpression`, and removing optional defaults can break other build configurations.
 
 The [dogfooding project](tests/Chaff.Dogfood/) builds labeled examples of all seventeen rules. Automated analyzer and code-fix assertions live in `tests/Chaff.Tests`.
 
