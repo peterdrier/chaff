@@ -37,9 +37,9 @@ public class DogfoodTests
         var directory = Path.Combine(RuleDocsTests.RepoRoot(), "tests", "Chaff.Dogfood");
         var diagnostics = await Analyze(Directory.GetFiles(directory, "*.cs").Select(path =>
             CSharpSyntaxTree.ParseText(File.ReadAllText(path), path: path)));
-        var fixable = Assert.Single(diagnostics.Where(d => d.Properties.ContainsKey(RewrittenInheritedDocAnalyzer.CoveredByBaseProperty)));
-        Assert.Equal("SLOP0002", fixable.Id);
-        Assert.Equal("/// <summary>Writes progress to the audit stream.</summary>", Source(fixable));
+        var inherited = Assert.Single(diagnostics.Where(d => d.Id == "SLOP0002"));
+        Assert.Empty(inherited.Properties);
+        Assert.Equal("/// <summary>Writes progress to the audit stream.</summary>", Source(inherited));
         var actual = diagnostics.Select(diagnostic =>
                 (diagnostic.Id, Path.GetFileName(diagnostic.Location.SourceTree?.FilePath)))
             .OrderBy(item => item.Id, StringComparer.Ordinal);
@@ -113,7 +113,6 @@ public class DogfoodTests
             }
             """, path: "Overlap.cs");
         var diagnostics = await Analyze([oss, ai, overlap]);
-        Assert.All(diagnostics, d => Assert.False(d.Properties.ContainsKey(RewrittenInheritedDocAnalyzer.CoveredByBaseProperty)));
         Assert.Equal(new[]
         {
             ("SLOP0010", "Ai.cs", "$\"Channel '{field}' has an invalid or missing value.\""),

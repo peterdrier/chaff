@@ -5,7 +5,6 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
-using Microsoft.CodeAnalysis.Text;
 
 namespace Chaff;
 
@@ -74,9 +73,8 @@ internal static class InheritedDocs
     /// SLOP0002's full report condition for one doc block: no <c>&lt;inheritdoc</c>, a documented source base, and a
     /// block that only paraphrases it.
     /// </summary>
-    public static bool Reports(ISymbol symbol, string block, DocWordCache cache, CancellationToken ct, out IReadOnlyList<string> baseTexts)
+    public static bool Reports(ISymbol symbol, string block, DocWordCache cache, CancellationToken ct)
     {
-        baseTexts = Array.Empty<string>();
         if (symbol.Kind is not (SymbolKind.Method or SymbolKind.Property or SymbolKind.Event)
             || block.Contains("<inheritdoc"))
             return false;
@@ -85,7 +83,7 @@ internal static class InheritedDocs
         if (bases.Count == 0 || bases.Any(b => !b.OriginalDefinition.Locations.Any(l => l.IsInSource)))
             return false;
 
-        baseTexts = bases.Select(b => cache.DocText(b.OriginalDefinition, definition => Text(definition, ct))).ToList();
+        var baseTexts = bases.Select(b => cache.DocText(b.OriginalDefinition, definition => Text(definition, ct))).ToList();
         if (baseTexts.All(string.IsNullOrWhiteSpace))
             return false;
 
@@ -203,28 +201,6 @@ internal static class InheritedDocs
         }
 
         return true;
-    }
-
-    /// <summary>Replacing an identical summary from the sole source base preserves its text and the line count.</summary>
-    public static bool IsCoveredByBase(string block, IReadOnlyList<string> baseTexts)
-    {
-        if (baseTexts.Count != 1
-            || !string.Equals(block, baseTexts[0], StringComparison.Ordinal)
-            || SourceText.From(block).Lines.Count != 1)
-            return false;
-
-        var doc = DocComments.Parse(block).FirstOrDefault();
-        if (doc is null || doc.ContainsDiagnostics)
-            return false;
-
-        var elements = doc.Content.Where(node => node is not XmlTextSyntax text || !string.IsNullOrWhiteSpace(text.ToString())).ToList();
-        return elements.Count == 1
-            && elements[0] is XmlElementSyntax summary
-            && summary.StartTag.Name.Prefix is null
-            && summary.StartTag.Name.LocalName.ValueText == "summary"
-            && summary.StartTag.Attributes.Count == 0
-            && summary.Content.All(node => node is XmlTextSyntax)
-            && !string.IsNullOrWhiteSpace(summary.Content.ToString());
     }
 
     /// <summary><c>M:Ns.Type.Method(System.Int32)</c> and <c>Type.Method{T}</c> both become <c>Method</c>.</summary>

@@ -110,7 +110,7 @@ public sealed class RedundantDocAnalyzer : DiagnosticAnalyzer
                 continue;
 
             // A block that only paraphrases its documented base already has a more specific diagnostic.
-            if (InheritedDocs.Reports(symbol, block.Text, words, context.CancellationToken, out _))
+            if (InheritedDocs.Reports(symbol, block.Text, words, context.CancellationToken))
                 continue;
 
             foreach (var (element, offset) in redundantElements)

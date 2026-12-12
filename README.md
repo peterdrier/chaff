@@ -6,13 +6,12 @@ Roslyn analyzers for **slop**: code and comments that add bulk without adding me
 
 More and more code is written by inference: AI coding agents, and developers working alongside them. That code compiles, passes its tests, and still carries chaff. Doc comments restate the method name, comments read the next line aloud, `?.` guards values that cannot be null, `async` wraps a single `await`, and test names run to sentences. None of it is a bug. All of it makes the next reader, human or model, read more to learn less. It also teaches the next generation of code that this is normal.
 
-The best place to catch that is the place an agent already listens: **the build**. Chaff turns these patterns into ordinary compiler diagnostics. They show up in the same loop as errors and warnings, in the IDE, in `dotnet build`, and in the output an agent reads after every change. Each one points at a rule page that explains what was flagged, what the better version looks like (often: delete it), and what the fix does.
+The best place to catch that is the place an agent already listens: **the build**. Chaff turns these patterns into ordinary compiler diagnostics. They show up in the same loop as errors and warnings, in the IDE, in `dotnet build`, and in the output an agent reads after every change. Each one points at a rule page that explains what was flagged, what the better version looks like (often: delete it), and how to address it.
 
 Chaff's principles:
 
 - **Deterministic.** No model calls and no heuristics that change between runs. The same code always gets the same diagnostics.
 - **Explainable.** Every diagnostic links to a [rule page](https://github.com/peterdrier/chaff/tree/main/docs/rules) with a flagged example and the better version.
-- **Fixes you can trust blindly.** See [Autofix policy](#autofix-policy).
 
 ## Install
 
@@ -44,7 +43,7 @@ A preset is a `.globalconfig` at `global_level = -100`, so any `.editorconfig` o
 | ID | Category | Code fix | What it flags |
 |---|---|---|---|
 | [SLOP0001](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0001.md) | Comments | None | A `<summary>`/`<param>`/`<typeparam>`/`<returns>`/`<value>` that only restates the declaration, including GhostDoc output |
-| [SLOP0002](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0002.md) | Comments | Replaces eligible identical one-line docs with `<inheritdoc />` | An override or implementation whose docs repeat its documented base |
+| [SLOP0002](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0002.md) | Comments | None | An override or implementation whose docs repeat its documented base |
 | [SLOP0003](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0003.md) | Async | **None** (it would change when exceptions surface) | A trivial `async`/`await` pass-through |
 | [SLOP0004](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0004.md) | Testing | None | A parameterized test that `switch`es or branches on its own parameter (once per test) |
 | [SLOP0005](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0005.md) | Testing | None | A throw assertion that only checks a broad exception type |
@@ -78,20 +77,9 @@ chaff_max_test_words = 10
 
 > **If an autofix could possibly introduce a bug, it does not ship. If a fix can't be made perfect, the rule ships as a diagnostic with no fix.**
 
-SLOP0002 offers a fix for eligible identical single-line XML documentation on a member with one documented base. It skips declarations that share a summary across multiple events. The other rules are diagnostic-only. For example, deleting comment lines can change `CallerLineNumber`, simplifying an interpolation can change `CallerArgumentExpression`, and removing optional defaults can break other build configurations.
+All seventeen rules are diagnostic-only. Replacing even an identical SLOP0002 summary with `<inheritdoc />` can change the XML a consumer reads or the text in another build configuration. Deleting comment lines can change `CallerLineNumber`, simplifying an interpolation can change `CallerArgumentExpression`, and removing optional defaults can break other build configurations.
 
-The [dogfooding project](tests/Chaff.Dogfood/) builds labeled examples of all seventeen rules. Automated analyzer and code-fix assertions live in `tests/Chaff.Tests`.
-
-## Running fixes in bulk
-
-Fix one rule at a time, then build and run your tests:
-
-```bash
-dotnet format analyzers --diagnostics SLOP0002 --severity info
-dotnet build
-```
-
-> **`WarningsNotAsErrors` turns the fix off.** `dotnet format analyzers` silently skips every diagnostic ID listed in `<WarningsNotAsErrors>`. It reports "Formatted 0 of N files" and exits 0. That bites exactly the projects that raise SLOP rules to `warning` under `TreatWarningsAsErrors` and exempt them from erroring. Remove the IDs from `WarningsNotAsErrors` for the format run, then put them back.
+The [dogfooding project](tests/Chaff.Dogfood/) builds labeled examples of all seventeen rules. Automated analyzer and package assertions live in `tests/Chaff.Tests`.
 
 ## Build
 
@@ -101,7 +89,7 @@ dotnet pack src/Chaff.CodeFixes -c Release -o artifacts
 pwsh scripts/verify-package.ps1 -TargetFramework net10.0
 ```
 
-`verify-package.ps1` (PowerShell 7 or Windows PowerShell 5.1) packs Chaff, installs the `.nupkg` in a throwaway consumer on the current SDK, and checks the rules, the `ChaffPreset` presets, generated-code silence, and the `dotnet format` fix. Supply `-PackagePath` to test an existing package without rebuilding it.
+`verify-package.ps1` (PowerShell 7 or Windows PowerShell 5.1) packs Chaff, installs the `.nupkg` in a throwaway consumer on the current SDK, and checks the rules, the `ChaffPreset` presets, generated-code silence, and that `dotnet format` leaves summaries intact. Supply `-PackagePath` to test an existing package without rebuilding it.
 
 CI packs once and tests the same artifact on SDK 8.0.1xx (Roslyn 4.8), 9.0.1xx, and 10.0. Publication requires all three consumer builds and a matching SHA-256 digest.
 

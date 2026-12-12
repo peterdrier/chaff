@@ -1,6 +1,6 @@
 # Chaff
 
-Roslyn analyzers and code fixes for slop: code and comments that add bulk without adding meaning. Chaff's job is to give inference-based (agentic) development deterministic feedback in the build loop, so every rule must be explainable and every fix trustworthy.
+Roslyn analyzers for slop: code and comments that add bulk without adding meaning. Chaff's job is to give inference-based (agentic) development deterministic feedback in the build loop, so every rule must be explainable and every fix trustworthy.
 
 ## The autofix rule (overrides everything else)
 
@@ -8,13 +8,14 @@ Roslyn analyzers and code fixes for slop: code and comments that add bulk withou
 
 - Judge each fixer by its **worst case**, not its average precision. "Right 99% of the time" is a failing fixer.
 - Doc and comment edits can affect caller information such as `CallerLineNumber`. Preserve behavior, build warnings, and documentation meaning.
-- When a diagnostic shape is only sometimes safe to fix, gate registration on a diagnostic property such as `RewrittenInheritedDocAnalyzer.CoveredByBaseProperty`.
+- When a diagnostic shape is only sometimes safe to fix, gate registration on a diagnostic property.
 - Every fixer's limits are written down in its rule page under **What the code fix does**, including what it never does.
 - If you cannot argue in one paragraph why a fix is always behaviour-preserving, remove the fix.
 
 Past failures that shaped this rule (CBE audit, 547k lines):
 
 - SLOP0011 removed configuration fallbacks and EF navigation guards, and broke the build five times. The remaining interpolation fix was removed after it changed captured argument expressions.
+- SLOP0002 replaced a copied summary with `<inheritdoc />`. The edit could change documentation XML or alter a string in another build configuration.
 - SLOP0003 changed when exceptions surface. Its fix was removed.
 - SLOP0009 broke a friend assembly. The rule treats `InternalsVisibleTo` as making `internal` effectively public. Its fix was removed after a single edit could leave a required parameter after an optional parameter.
 
@@ -52,7 +53,7 @@ dotnet pack src/Chaff.CodeFixes -c Release -o artifacts
 pwsh scripts/verify-package.ps1 -TargetFramework net10.0   # the packed .nupkg in a fresh consumer
 ```
 
-`IdeFuzzTests` runs every analyzer and the SLOP0002 fix over truncated and corrupted sources. A crash it finds becomes a regression test next to the rule's other tests.
+`IdeFuzzTests` runs every analyzer over truncated and corrupted sources. A crash it finds becomes a regression test next to the rule's other tests.
 
 ### Versioning
 
