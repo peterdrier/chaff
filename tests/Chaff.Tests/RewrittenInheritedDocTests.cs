@@ -23,18 +23,11 @@ public class RewrittenInheritedDocTests
         """;
 
     [Fact]
-    public Task ExactSingleLineSummary_BecomesInheritdoc() => Test(
+    public Task ExactSingleLineSummary_OnlyReports() => Test(
         Base + """
         public class RecordHandler : Handler
         {
             [|/// <summary>Runs once per record.</summary>|]
-            public override void Handle() { }
-        }
-        """,
-        Base + """
-        public class RecordHandler : Handler
-        {
-            /// <inheritdoc />
             public override void Handle() { }
         }
         """).RunAsync();
@@ -53,7 +46,7 @@ public class RewrittenInheritedDocTests
                 public override void Handle() { }
             }
             """;
-        return Test(source, source).RunAsync();
+        return Test(source).RunAsync();
     }
 
     [Fact]
@@ -79,7 +72,7 @@ public class RewrittenInheritedDocTests
                 public override bool Closes => true;
             }
             """;
-        return Test(source, source).RunAsync();
+        return Test(source).RunAsync();
     }
 
     [Fact]
@@ -98,7 +91,7 @@ public class RewrittenInheritedDocTests
                 public void Copy(string source, string destination) { }
             }
             """;
-        return Test(source, source).RunAsync();
+        return Test(source).RunAsync();
     }
 
     [Fact]
@@ -119,7 +112,7 @@ public class RewrittenInheritedDocTests
                 public void Copy(string source, string destination) { }
             }
             """;
-        return Test(source, source).RunAsync();
+        return Test(source).RunAsync();
     }
 
     [Fact]
@@ -138,7 +131,7 @@ public class RewrittenInheritedDocTests
                 public void Delete(int id) { }
             }
             """;
-        return Test(source, source).RunAsync();
+        return Test(source).RunAsync();
     }
 
     [Fact]
@@ -163,7 +156,7 @@ public class RewrittenInheritedDocTests
                 public void Save() { }
             }
             """;
-        return Test(source, source).RunAsync();
+        return Test(source).RunAsync();
     }
 
     [Fact]
@@ -186,7 +179,7 @@ public class RewrittenInheritedDocTests
                 public string Load() => "";
             }
             """;
-        return Test(source, source).RunAsync();
+        return Test(source).RunAsync();
     }
 
     [Fact]
@@ -205,7 +198,7 @@ public class RewrittenInheritedDocTests
                 public void Reset() { }
             }
             """;
-        return Test(source, source).RunAsync();
+        return Test(source).RunAsync();
     }
 
     [Fact]
@@ -225,7 +218,7 @@ public class RewrittenInheritedDocTests
                 public string GetExamples() => "";
             }
             """;
-        return Test(source, source).RunAsync();
+        return Test(source).RunAsync();
     }
 
     [Fact]
@@ -241,7 +234,7 @@ public class RewrittenInheritedDocTests
                 public override void Handle() { }
             }
             """;
-        return Test(source, source).RunAsync();
+        return Test(source).RunAsync();
     }
 
     [Fact]
@@ -286,7 +279,7 @@ public class RewrittenInheritedDocTests
                 public override string ToString() => "";
             }
             """;
-        return Test(source, source).RunAsync();
+        return Test(source).RunAsync();
     }
 
     [Fact]
@@ -303,9 +296,9 @@ public class RewrittenInheritedDocTests
                 public override void Handle() { }
             }
             """;
-        return Test(source, source).RunAsync();
+        return Test(source).RunAsync();
     }
 
-    private static CSharpCodeFixTest<RewrittenInheritedDocAnalyzer, RewrittenInheritedDocCodeFix, DefaultVerifier> Test(string source, string fixedSource) =>
-        new() { TestCode = source, FixedCode = fixedSource };
+    private static CSharpCodeFixTest<RewrittenInheritedDocAnalyzer, EmptyCodeFixProvider, DefaultVerifier> Test(string source) =>
+        new() { TestCode = source };
 }

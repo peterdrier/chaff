@@ -10,7 +10,7 @@ public sealed class PositiveExamples : DocumentedBase
     /// <summary>Gets the name.</summary>
     public string Name { get; set; } = "";
 
-    // SLOP0002: this exact copy is eligible for the inheritdoc fix.
+    // SLOP0002: review even an exact copy by hand.
     /// <summary>Writes progress to the audit stream.</summary>
     public override void Run() { }
 

@@ -42,12 +42,12 @@ public class RuleDocsTests
     }
 
     [Fact]
-    public void OnlyTheInheritedDocumentationRuleOffersAnAutofix()
+    public void NoRuleOffersAnAutofix()
     {
-        var fixableIds = typeof(RewrittenInheritedDocCodeFix).Assembly.GetTypes()
+        var fixableIds = System.Reflection.Assembly.Load("Chaff.CodeFixes").GetTypes()
             .Where(type => !type.IsAbstract && typeof(CodeFixProvider).IsAssignableFrom(type))
             .SelectMany(type => ((CodeFixProvider)Activator.CreateInstance(type)!).FixableDiagnosticIds);
-        Assert.Equal(new[] { RewrittenInheritedDocAnalyzer.DiagnosticId }, fixableIds);
+        Assert.Empty(fixableIds);
     }
 
     internal static string RepoRoot()

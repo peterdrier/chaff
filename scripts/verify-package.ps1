@@ -12,8 +12,7 @@ that `dotnet --version` resolves in the repo root, then checks that:
 - an unknown <ChaffPreset> fails the build with CHAFF001;
 - generated files stay quiet;
 - no analyzer throws (AD0001) or fails to load (CS8032, CS8033, CS9057);
-- `dotnet format analyzers` loads the package's code fix and rewrites the eligible SLOP0002 summary to
-  `/// <inheritdoc />`, and the consumer still builds.
+- `dotnet format analyzers` leaves documentation intact and the consumer still builds.
 
 Runs on Windows PowerShell 5.1 and PowerShell 7.
 
@@ -276,14 +275,13 @@ public sealed class {NAME}
     Copy-Item -LiteralPath (Join-Path $repo 'tests/Chaff.Dogfood/.editorconfig') -Destination $consumer -Force
 
     $positive = Join-Path $consumer 'App/PositiveExamples.cs'
-    $expectedPositive = [regex]::Replace([IO.File]::ReadAllText($positive),
-        '/// <summary>Writes progress to the audit stream\.</summary>(\r?\n\s*public override void Run\(\))', '/// <inheritdoc />$1')
+    $expectedPositive = [IO.File]::ReadAllText($positive)
 
     Invoke-Dotnet format analyzers (Join-Path $consumer 'App/App.csproj') '--diagnostics' 'SLOP0002' '--severity' 'info' | Out-Null
-    Assert-True ([IO.File]::ReadAllText($positive) -ceq $expectedPositive) 'dotnet format did not rewrite only the eligible SLOP0002 summary in PositiveExamples.cs.'
+    Assert-True ([IO.File]::ReadAllText($positive) -ceq $expectedPositive) 'dotnet format changed a diagnostic-only summary in PositiveExamples.cs.'
 
     $afterFormat = @(Build-Consumer $consumer)
-    Assert-True (@($afterFormat | Where-Object { $_.Id -eq 'SLOP0002' }).Count -eq 0) 'SLOP0002 still reports after dotnet format.'
+    Assert-True (@($afterFormat | Where-Object { $_.Id -eq 'SLOP0002' -and $_.File -eq 'PositiveExamples.cs' }).Count -gt 0) 'SLOP0002 disappeared after dotnet format.'
 
     Write-Host "Chaff $version package verified with SDK $sdk on $TargetFramework."
 }

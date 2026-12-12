@@ -1,8 +1,6 @@
 using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.CodeActions;
-using Microsoft.CodeAnalysis.CodeFixes;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Text;
@@ -11,7 +9,7 @@ using Xunit;
 namespace Chaff.Tests;
 
 // An IDE runs analyzers on every keystroke, so they see truncated, half-typed and unresolved code far more
-// often than code that compiles. This feeds every analyzer, and the SLOP0002 fix, a fixed grid of such inputs.
+// often than code that compiles. This feeds every analyzer a fixed grid of such inputs.
 public class IdeFuzzTests
 {
     private const int CutsPerSource = 12;
@@ -228,7 +226,7 @@ public class IdeFuzzTests
     };
 
     [Fact]
-    public async Task MalformedSourcesNeverCrashAnalyzersOrTheFix()
+    public async Task MalformedSourcesNeverCrashAnalyzers()
     {
         var analyzers = typeof(RedundantDocAnalyzer).Assembly.GetTypes()
             .Where(type => !type.IsAbstract && typeof(DiagnosticAnalyzer).IsAssignableFrom(type))
@@ -244,7 +242,6 @@ public class IdeFuzzTests
 
         var cases = Cases().ToList();
         var failures = new ConcurrentBag<string>();
-        // Rule IDs that reported, plus "fix" once the SLOP0002 fix ran, so a silently skipped path fails the test.
         var reported = new ConcurrentDictionary<string, byte>();
         await Parallel.ForEachAsync(cases, async (fuzzCase, _) =>
         {
@@ -262,7 +259,6 @@ public class IdeFuzzTests
         Assert.True(failures.IsEmpty, string.Join("\n\n", failures.OrderBy(failure => failure, StringComparer.Ordinal).Take(20)));
         var silent = analyzers.SelectMany(analyzer => analyzer.SupportedDiagnostics)
             .Select(rule => rule.Id)
-            .Append("fix")
             .Where(id => !reported.ContainsKey(id));
         Assert.Empty(silent);
     }
@@ -300,46 +296,7 @@ public class IdeFuzzTests
             else if (diagnostic.Id.StartsWith("SLOP", StringComparison.Ordinal))
                 reported.TryAdd(diagnostic.Id, 0);
         }
-
-        foreach (var diagnostic in all.Where(diagnostic =>
-                     diagnostic.Id == RewrittenInheritedDocAnalyzer.DiagnosticId && diagnostic.Location.SourceTree == tree))
-        {
-            if (await ApplyFix(fuzzCase, compilation.Options, diagnostic, failures))
-                reported.TryAdd("fix", 0);
-        }
     }
-
-    // Applies every registered fix and checks it neither throws nor adds compiler errors to the broken input.
-    private static async Task<bool> ApplyFix(FuzzCase fuzzCase, CompilationOptions compilationOptions, Diagnostic diagnostic, ConcurrentBag<string> failures)
-    {
-        using var workspace = new AdhocWorkspace();
-        var project = workspace.AddProject(ProjectInfo.Create(
-            ProjectId.CreateNewId(), VersionStamp.Default, "Fuzz", "Fuzz", LanguageNames.CSharp,
-            compilationOptions: compilationOptions, parseOptions: fuzzCase.ParseOptions, metadataReferences: References.Value));
-        foreach (var sibling in fuzzCase.Siblings)
-            project = project.AddDocument(sibling.FilePath, sibling.GetText(), filePath: sibling.FilePath).Project;
-        var document = project.AddDocument(fuzzCase.Path, SourceText.From(fuzzCase.Text), filePath: fuzzCase.Path);
-
-        var actions = new List<CodeAction>();
-        var context = new CodeFixContext(document, diagnostic, (action, _) => actions.Add(action), CancellationToken.None);
-        await new RewrittenInheritedDocCodeFix().RegisterCodeFixesAsync(context);
-
-        var errorsBefore = CountErrors((await document.Project.GetCompilationAsync())!);
-        foreach (var action in actions)
-        {
-            var operations = await action.GetOperationsAsync(CancellationToken.None);
-            var changed = operations.OfType<ApplyChangesOperation>().Single().ChangedSolution;
-            var fixedCompilation = await changed.GetProject(project.Id)!.GetCompilationAsync();
-            var errorsAfter = CountErrors(fixedCompilation!);
-            if (errorsAfter > errorsBefore)
-                failures.Add($"{fuzzCase.Label}: fix raised errors from {errorsBefore} to {errorsAfter}");
-        }
-
-        return actions.Count > 0;
-    }
-
-    private static int CountErrors(Compilation compilation) =>
-        compilation.GetDiagnostics().Count(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
 
     private static IEnumerable<FuzzCase> Cases()
     {
