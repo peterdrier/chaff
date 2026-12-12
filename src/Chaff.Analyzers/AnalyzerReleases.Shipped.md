@@ -35,3 +35,13 @@ Rule ID | Category | Severity | Notes
 SLOP0012 | Chaff.Comments | Info | Arrange/Act/Assert scaffold comment (split from SLOP0006)
 SLOP0013 | Chaff.Comments | Disabled | #region directive (split from SLOP0006; off by default)
 SLOP0014 | Chaff.Logging | Disabled | Catch block only logs the exception and rethrows it (off by default)
+
+## Release 0.5.0
+
+### New Rules
+
+Rule ID | Category | Severity | Notes
+--------|----------|----------|-------
+SLOP0015 | Chaff.ErrorHandling | Info | Empty catch-all block
+SLOP0016 | Chaff.Comments | Info | Titled section banner comment
+SLOP0017 | Chaff.Async | Info | Fake async: every await is an already-completed task

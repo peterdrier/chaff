@@ -22,6 +22,11 @@ public class EmptyCatchAllTests
                 try { stop(); } [|catch|] (System.Exception) { }
 
                 try { stop(); }
+                // This note is separated from the handler.
+
+                [|catch|] { }
+
+                try { stop(); }
                 catch (OperationCanceledException) { }
                 [|catch|] (Exception)
                 {

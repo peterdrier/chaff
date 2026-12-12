@@ -747,6 +747,244 @@ public class RedundantNullCoalescingTests
         return Test(source).RunAsync();
     }
 
+    [Fact]
+    public Task LaterConditionOperands_CanInvalidateMemberGuards() => Test(
+        """
+        #nullable enable
+        public class Service
+        {
+            private string? text = "ok";
+            private bool Clear() { text = null; return true; }
+
+            public string And()
+            {
+                if (text is not null && Clear())
+                    return text ?? "fallback";
+                return "other";
+            }
+
+            public string Or()
+            {
+                if (text is null || !Clear())
+                    return "other";
+                return text ?? "fallback";
+            }
+
+            public string EarlyExitWithElse()
+            {
+                if (text is not null && Clear()) { }
+                else return "other";
+                return text ?? "fallback";
+            }
+
+            public string Conditional() => text is not null && Clear() ? text ?? "fallback" : "other";
+
+            public string Loop()
+            {
+                while (text is not null && Clear())
+                    return text ?? "fallback";
+                return "other";
+            }
+
+            public string CheckAfterCall()
+            {
+                if (Clear() && text is not null)
+                    return [|text ?? "fallback"|];
+                return "other";
+            }
+
+            public string PureOperand(bool keep)
+            {
+                if (text is not null && keep)
+                    return [|text ?? "fallback"|];
+                return "other";
+            }
+
+            public string Local(string? value)
+            {
+                if (value is not null && Clear())
+                    return [|value ?? "fallback"|];
+                return "other";
+            }
+        }
+        """).RunAsync();
+
+    [Fact]
+    public Task PropertyAndIndexerReads_CanInvalidateMemberGuards() => Test(
+        """
+        #nullable enable
+        public class Service
+        {
+            private string? text = "ok";
+            private bool Reset { get { text = null; return true; } }
+            public bool this[int index] { get { text = null; return true; } }
+
+            public string Getter()
+            {
+                if (text is not null)
+                    if (Reset)
+                        return text ?? "fallback";
+                return "other";
+            }
+
+            public string Indexer()
+            {
+                if (text is not null && this[0])
+                    return text ?? "fallback";
+                return "other";
+            }
+
+            public string Local(string? value)
+            {
+                if (value is not null && Reset && this[0])
+                    return [|value ?? "fallback"|];
+                return "other";
+            }
+
+            public string Immediate()
+            {
+                if (text is not null)
+                    return [|text ?? "fallback"|];
+                return "other";
+            }
+        }
+        """).RunAsync();
+
+    [Fact]
+    public Task ThrowCoalesceGuards_IncludeSettersAndLaterDeclarators() => Test(
+        """
+        #nullable enable
+        using System;
+        public class Service
+        {
+            private string? text = "ok";
+            private string Sink { set { text = null; } }
+            private string Clear() { text = null; return "cleared"; }
+
+            public string Setter()
+            {
+                Sink = text ?? throw new Exception();
+                return text ?? "fallback";
+            }
+
+            public string LaterDeclarator()
+            {
+                string first = text ?? throw new Exception(), second = Clear();
+                return text ?? "fallback";
+            }
+
+            public string PureDeclarator()
+            {
+                string first = text ?? throw new Exception(), second = "safe";
+                return [|text ?? "fallback"|];
+            }
+
+            public string Discard()
+            {
+                _ = text ?? throw new Exception();
+                return [|text ?? "fallback"|];
+            }
+
+            public Service(bool clear)
+            {
+                if (text is not null && new Reset(this).Done)
+                    _ = text ?? "fallback";
+            }
+
+            public object InInitializer()
+            {
+                if (text is not null)
+                    return new Reset(this) { Value = text ?? "fallback" };
+                return "other";
+            }
+
+            private class Reset
+            {
+                public string Value { get; set; } = "";
+                public bool Done => true;
+                public Reset(Service service) { service.text = null; }
+            }
+        }
+        """).RunAsync();
+
+    [Fact]
+    public Task GenericConstruction_RequiresATypeThatCannotBeNullable() => Test(
+        """
+        #nullable enable
+        using System;
+        public class Service
+        {
+            public static T Unconstrained<T>(Func<T> fallback) where T : new() => new T() ?? fallback();
+
+            public static T Stored<T>(Func<T> fallback) where T : new()
+            {
+                T value = new T();
+                return value ?? fallback();
+            }
+
+            public static T Reference<T>(Func<T> fallback) where T : class, new() => [|new T() ?? fallback()|];
+
+            public static T StoredReference<T>(Func<T> fallback) where T : class, new()
+            {
+                T value = new T();
+                return [|value ?? fallback()|];
+            }
+
+            public static object Concrete() => [|new object() ?? new object()|];
+        }
+        """).RunAsync();
+
+    [Fact]
+    public Task UserDefinedConversions_AreNotNonNullProof() => Test(
+        """
+        #nullable enable
+        public class Input
+        {
+            public static implicit operator string(Input input) => null!;
+        }
+
+        public class Service
+        {
+            public string Cast() => (string)new Input() ?? "fallback";
+
+            public string Initializer()
+            {
+                string value = new Input();
+                return value ?? "fallback";
+            }
+
+            public string Assignment()
+            {
+                string value;
+                value = new Input();
+                return value ?? "fallback";
+            }
+
+            public string CoalesceAssignment()
+            {
+                string? value = null;
+                value ??= new Input();
+                return value ?? "fallback";
+            }
+
+            public string Conditional(bool choose)
+            {
+                string value = choose ? new Input() : "safe";
+                return value ?? "fallback";
+            }
+
+            public string Coalesce(Input? input) => (input ?? "inner") ?? "outer";
+
+            public object BuiltInCast() => [|(object)new Input() ?? new object()|];
+
+            public object BuiltInInitializer()
+            {
+                object value = new Input();
+                return [|value ?? new object()|];
+            }
+        }
+        """).RunAsync();
+
     private static CSharpCodeFixTest<RedundantNullCoalescingAnalyzer, EmptyCodeFixProvider, DefaultVerifier> Test(string source) =>
         new() { TestCode = source };
 }

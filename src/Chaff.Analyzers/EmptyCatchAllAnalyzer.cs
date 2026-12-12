@@ -45,7 +45,7 @@ public sealed class EmptyCatchAllAnalyzer : DiagnosticAnalyzer
             || block.OpenBraceToken.IsMissing
             || block.CloseBraceToken.IsMissing
             || !OnlyWhitespaceInside(block)
-            || HasComment(catchClause.CatchKeyword.LeadingTrivia)
+            || HasAdjacentCommentAbove(catchClause.CatchKeyword.LeadingTrivia)
             || HasComment(block.CloseBraceToken.TrailingTrivia))
             return;
 
@@ -75,7 +75,23 @@ public sealed class EmptyCatchAllAnalyzer : DiagnosticAnalyzer
         return true;
     }
 
-    // A comment on the line above the catch, or after its closing brace, explains it just as well.
+    private static bool HasAdjacentCommentAbove(SyntaxTriviaList trivia)
+    {
+        var lineBreaks = 0;
+        for (var i = trivia.Count - 1; i >= 0; i--)
+        {
+            var item = trivia[i];
+            if (item.IsKind(SyntaxKind.WhitespaceTrivia))
+                continue;
+            if (item.IsKind(SyntaxKind.EndOfLineTrivia) && ++lineBreaks == 1)
+                continue;
+
+            return item.IsKind(SyntaxKind.SingleLineCommentTrivia) || item.IsKind(SyntaxKind.MultiLineCommentTrivia);
+        }
+
+        return false;
+    }
+
     private static bool HasComment(SyntaxTriviaList trivia)
     {
         foreach (var item in trivia)

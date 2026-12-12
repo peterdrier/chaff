@@ -4,47 +4,114 @@ using System.Text.RegularExpressions;
 
 namespace CorpusAudit;
 
-internal static class SarifReader
+internal sealed class SarifReader(string repoDir, RepoResult result)
 {
     // Compiler diagnostics that mean an analyzer crashed or failed to load.
-    private static readonly HashSet<string> ExceptionIds = ["AD0001", "AD0002", "CS8032", "CS8033", "CS8784", "CS8785"];
+    private static readonly HashSet<string> ExceptionIds = ["AD0001", "AD0002", "CS8032", "CS8033", "CS8784", "CS8785", "CS9057"];
+    private readonly Dictionary<(string Rule, string? Path, int Line, int Column, string Message), Finding> findings = new();
+    private readonly HashSet<(string Name, string Hash)> projects = new();
+    private readonly HashSet<string> compilations = new(StringComparer.Ordinal);
+    private readonly HashSet<(string Compilation, string Rule, string Message, string? Path, int Line)> analyzerExceptions = new();
 
-    /// <summary>Reads every SARIF file the overlay wrote for one repo. Files are named Project__TargetFramework__hash.sarif.</summary>
-    public static void Read(string sarifDir, string repoDir, RepoResult result)
+    private sealed record Diagnostic(string RuleId, string Message, string? FilePath, int Line, int Column, string Level, bool Suppressed);
+
+    /// <summary>Checks each target independently even when two targets build the same referenced project.</summary>
+    public bool ReadTarget(TargetResult target)
     {
-        var findings = new Dictionary<string, Finding>(StringComparer.Ordinal);
-        var projects = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var file in Directory.EnumerateFiles(sarifDir, "*.sarif").Order(StringComparer.Ordinal))
-        {
-            var parts = Path.GetFileNameWithoutExtension(file).Split("__");
-            var project = parts[0];
-            var compilation = parts.Length > 1 && parts[1].Length > 0 ? $"{project} ({parts[1]})" : project;
-            projects.Add(project);
-            result.Compilations++;
+        var dir = target.SarifDir ?? throw new InvalidOperationException("Target SARIF directory was not set.");
+        var expected = Directory.EnumerateFiles(dir, "*.expected").Select(Path.GetFileNameWithoutExtension).OfType<string>().ToHashSet(StringComparer.Ordinal);
+        target.ExpectedCompilations = expected.Count;
+        var errorsBefore = result.Errors.Count;
+        if (expected.Count == 0)
+            result.Errors.Add($"build {target.Target}: no expected C# compilations recorded.");
 
-            JsonDocument document;
+        foreach (var file in Directory.EnumerateFiles(dir, "*.sarif").Order(StringComparer.Ordinal))
+        {
+            var stem = Path.GetFileNameWithoutExtension(file);
+            expected.Remove(stem);
             try
             {
-                document = JsonDocument.Parse(File.ReadAllBytes(file));
-            }
-            catch (JsonException e)
-            {
-                result.Errors.Add($"Unreadable SARIF {Path.GetFileName(file)}: {e.Message}");
-                continue;
-            }
+                var separator = stem.LastIndexOf("__", StringComparison.Ordinal);
+                var frameworkSeparator = separator > 0 ? stem[..separator].LastIndexOf("__", StringComparison.Ordinal) : -1;
+                if (frameworkSeparator < 1 || separator + 2 == stem.Length)
+                    throw new JsonException("Unexpected compilation log filename.");
+                var project = stem[..frameworkSeparator];
+                var framework = stem[(frameworkSeparator + 2)..separator];
+                var compilation = framework.Length > 0 ? $"{project} ({framework})" : project;
 
-            using (document)
+                var (diagnostics, chaffRan) = ReadLog(file);
+                target.ValidCompilations++;
+                compilations.Add(stem);
+                projects.Add((project, stem[(separator + 2)..]));
+                if (chaffRan)
+                    target.CompilationsWithChaff++;
+                else
+                    result.Errors.Add($"build {target.Target}: missing Chaff analyzer evidence for {stem}.");
+
+                foreach (var diagnostic in diagnostics)
+                    AddResult(diagnostic, project, compilation, stem);
+            }
+            catch (Exception e) when (e is JsonException or InvalidOperationException or KeyNotFoundException or FormatException or ArgumentException)
             {
-                foreach (var run in document.RootElement.GetProperty("runs").EnumerateArray())
-                {
-                    if (!run.TryGetProperty("results", out var results))
-                        continue;
-                    foreach (var item in results.EnumerateArray())
-                        AddResult(item, repoDir, project, compilation, result, findings);
-                }
+                result.Errors.Add($"build {target.Target}: malformed SARIF {Path.GetFileName(file)}: {e.Message}");
             }
         }
 
+        foreach (var missing in expected.Order(StringComparer.Ordinal))
+            result.Errors.Add($"build {target.Target}: missing SARIF for {missing}.");
+        return result.Errors.Count == errorsBefore;
+    }
+
+    private (List<Diagnostic> Diagnostics, bool ChaffRan) ReadLog(string file)
+    {
+        using var document = JsonDocument.Parse(File.ReadAllBytes(file));
+        var root = document.RootElement;
+        var runs = root.GetProperty("runs");
+        if (root.GetProperty("version").GetString() != "2.1.0" || runs.GetArrayLength() != 1)
+            throw new JsonException("Expected a SARIF 2.1.0 log with one compiler run.");
+
+        var run = runs[0];
+        var driver = run.GetProperty("tool").GetProperty("driver");
+        if (string.IsNullOrWhiteSpace(driver.GetProperty("name").GetString()))
+            throw new JsonException("Missing compiler driver name.");
+
+        var chaffRan = false;
+        if (driver.TryGetProperty("rules", out var rules))
+        {
+            foreach (var rule in rules.EnumerateArray())
+            {
+                var id = RequiredString(rule, "id");
+                if (id.StartsWith("SLOP", StringComparison.Ordinal)
+                    && rule.TryGetProperty("properties", out var properties)
+                    && properties.TryGetProperty("executionTimeInSeconds", out var time)
+                    && double.TryParse(time.GetString()?.TrimStart('<'), NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var seconds)
+                    && double.IsFinite(seconds))
+                    chaffRan = true;
+            }
+        }
+
+        var diagnostics = new List<Diagnostic>();
+        if (run.TryGetProperty("results", out var results))
+        {
+            foreach (var item in results.EnumerateArray())
+            {
+                var id = RequiredString(item, "ruleId");
+                var message = RequiredString(item.GetProperty("message"), "text");
+                var (filePath, line, column) = ReadLocation(item, repoDir);
+                var level = item.TryGetProperty("level", out var value) ? value.GetString() ?? "" : "";
+                var suppressed = item.TryGetProperty("suppressions", out var suppressions) && suppressions.GetArrayLength() > 0;
+                diagnostics.Add(new Diagnostic(id, message, filePath, line, column, level, suppressed));
+            }
+        }
+        return (diagnostics, chaffRan);
+    }
+
+    private static string RequiredString(JsonElement element, string property) =>
+        element.GetProperty(property).GetString() ?? throw new JsonException($"Missing {property} value.");
+
+    public void Complete()
+    {
+        result.Compilations = compilations.Count;
         result.Projects = projects.Count;
         foreach (var finding in findings.Values.OrderBy(f => f.FilePath, StringComparer.Ordinal).ThenBy(f => f.Line).ThenBy(f => f.Column).ThenBy(f => f.RuleId, StringComparer.Ordinal))
         {
@@ -60,15 +127,15 @@ internal static class SarifReader
         }
     }
 
-    private static void AddResult(JsonElement item, string repoDir, string project, string compilation, RepoResult result, Dictionary<string, Finding> findings)
+    private void AddResult(Diagnostic diagnostic, string project, string compilation, string stem)
     {
-        var ruleId = item.TryGetProperty("ruleId", out var id) ? id.GetString() ?? "" : "";
-        var message = item.TryGetProperty("message", out var m) && m.TryGetProperty("text", out var text) ? text.GetString() ?? "" : "";
-        var (filePath, line, column) = ReadLocation(item, repoDir);
+        var (ruleId, message, filePath, line, column, level, suppressed) = diagnostic;
 
         if (ExceptionIds.Contains(ruleId))
         {
-            if (message.Contains("Chaff", StringComparison.Ordinal))
+            if (!analyzerExceptions.Add((stem, ruleId, message, filePath, line)))
+                return;
+            if (message.Contains("Chaff.", StringComparison.OrdinalIgnoreCase))
                 result.ChaffExceptions.Add(new AnalyzerException { Repo = result.Name, Project = compilation, RuleId = ruleId, Message = message, FilePath = filePath, Line = filePath is null ? null : line });
             else
                 result.ThirdPartyAnalyzerExceptions++;
@@ -78,11 +145,9 @@ internal static class SarifReader
         if (!ruleId.StartsWith("SLOP", StringComparison.Ordinal))
             return;
 
-        var suppressed = item.TryGetProperty("suppressions", out var suppressions) && suppressions.GetArrayLength() > 0;
-
         // Multi-targeted projects and linked files compile the same line more than once: keep one finding, list every compilation.
         // Merge suppression state order-independently: if any compilation reports it unsuppressed, count it as unsuppressed.
-        var key = string.Join('|', ruleId, filePath, line, column, message);
+        var key = (ruleId, filePath, line, column, message);
         if (findings.TryGetValue(key, out var existing))
         {
             if (!existing.Projects.Contains(compilation))
@@ -98,7 +163,7 @@ internal static class SarifReader
             Project = project,
             Projects = [compilation],
             RuleId = ruleId,
-            Level = item.TryGetProperty("level", out var level) ? level.GetString() ?? "" : "",
+            Level = level,
             Message = message,
             FilePath = filePath ?? "",
             Line = line,
@@ -118,8 +183,8 @@ internal static class SarifReader
         {
             var raw = uri.GetString() ?? "";
             path = Uri.TryCreate(raw, UriKind.Absolute, out var parsed) && parsed.IsFile ? parsed.LocalPath : raw;
-            var relative = Path.GetRelativePath(repoDir, path);
-            if (!relative.StartsWith("..", StringComparison.Ordinal) && !Path.IsPathRooted(relative))
+            var relative = Path.GetRelativePath(repoDir, Path.GetFullPath(path, repoDir));
+            if (relative != ".." && !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal) && !Path.IsPathRooted(relative))
                 path = relative;
             path = path.Replace('\\', '/');
         }

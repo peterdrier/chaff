@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Diagnostics;
 
 namespace Chaff;
@@ -26,16 +27,22 @@ public sealed class RewrittenInheritedDocAnalyzer : DiagnosticAnalyzer
     {
         context.ConfigureGeneratedCodeAnalysis(GeneratedCodeAnalysisFlags.None);
         context.EnableConcurrentExecution();
-        context.RegisterSymbolAction(Analyze, SymbolKind.Method, SymbolKind.Property, SymbolKind.Event);
+        context.RegisterCompilationStartAction(start =>
+        {
+            var words = new DocWordCache();
+            start.RegisterSymbolAction(c => Analyze(c, words), SymbolKind.Method, SymbolKind.Property, SymbolKind.Event);
+        });
     }
 
-    private static void Analyze(SymbolAnalysisContext context)
+    private static void Analyze(SymbolAnalysisContext context, DocWordCache words)
     {
         var symbol = context.Symbol;
         foreach (var declaration in DocComments.Declarations(symbol, context.CancellationToken))
         {
-            if (DocComments.Find(declaration, context.CancellationToken) is not { } block
-                || !InheritedDocs.Reports(symbol, block.Text, context.CancellationToken))
+            // Every event in a field declaration shares the text, but only the first symbol was checked.
+            if (declaration is EventFieldDeclarationSyntax { Declaration.Variables.Count: > 1 }
+                || DocComments.Find(declaration, context.CancellationToken) is not { } block
+                || !InheritedDocs.Reports(symbol, block.Text, words, context.CancellationToken))
                 continue;
 
             context.ReportDiagnostic(Diagnostic.Create(Rule, Location.Create(declaration.SyntaxTree, block.Span), symbol.Name));

@@ -60,6 +60,24 @@ public class LogAndRethrowTests
         """).RunAsync();
 
     [Fact]
+    public Task OwnMessageOrConstantArguments_AreFlagged() => Test(
+        Stubs + """
+        public class Job
+        {
+            private const int Code = 42;
+            private readonly ILogger _logger = null!;
+
+            public void Run()
+            {
+                try { } [|catch|] (Exception ex) { _logger.LogError(ex, ex.Message); throw; }
+                try { } [|catch|] (Exception ex) { _logger.LogError(ex, "Failed in {Method}", nameof(Run)); throw; }
+                try { } [|catch|] (Exception ex) { _logger.LogWarning(ex, "Failed {Code} {Step} {Value}", Code, "sync", null); throw; }
+                try { } [|catch|] (Exception ex) { _logger.LogError(ex, ex.Message, nameof(Run)); throw; }
+            }
+        }
+        """).RunAsync();
+
+    [Fact]
     public Task CatchesThatDoMoreOrSayMore_AreKept() => Test(
         Stubs + """
         public class Job
@@ -71,6 +89,13 @@ public class LogAndRethrowTests
             {
                 // Structured data the outer handler does not have.
                 try { } catch (Exception ex) { _logger.LogError(ex, "Sync failed for {Id}", id); throw; }
+
+                // One runtime value among constants.
+                try { } catch (Exception ex) { _logger.LogError(ex, "Failed in {Method} for {Id}", nameof(Run), id); throw; }
+
+                // Another exception's message, or a message built at run time.
+                try { } catch (Exception ex) { _logger.LogError(ex, ex.InnerException!.Message); throw; }
+                try { } catch (Exception ex) { _logger.LogError(ex, $"Sync failed for {id}"); throw; }
 
                 // More work than logging.
                 try { } catch (Exception ex) { _logger.LogError(ex, "Sync failed"); Cleanup(); throw; }

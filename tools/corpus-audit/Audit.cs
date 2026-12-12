@@ -1,6 +1,5 @@
 using System.Security.Cryptography;
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 
 namespace CorpusAudit;
@@ -21,11 +20,26 @@ internal sealed class Audit(Options options)
                 throw new ArgumentException("Not in the manifest: " + string.Join(", ", unknown));
             entries = entries.Where(e => options.Repos.Contains(e.Name)).ToList();
         }
+        if (entries.Count == 0)
+            throw new ArgumentException("No corpus repositories selected.");
+        foreach (var entry in entries)
+        {
+            if (!Regex.IsMatch(entry.Name, @"^[a-zA-Z0-9][a-zA-Z0-9._-]*$") || Path.GetFileName(entry.Name) != entry.Name
+                || entry.Name.EndsWith('.'))
+                throw new ArgumentException($"Invalid corpus repository name '{entry.Name}'.");
+            if (entry.Targets.Count == 0)
+                throw new ArgumentException($"{entry.Name} needs at least one build target.");
+        }
+        if (entries.Select(entry => entry.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count() != entries.Count)
+            throw new ArgumentException("Corpus repository names must be unique.");
+        if (options.CompareDir is not null && SameDirectory(options.CompareDir, options.OutDir))
+            throw new ArgumentException("The comparison report and output must use different directories.");
+        var comparison = options.CompareDir is null ? null : Comparison.Read(options.CompareDir);
 
         Directory.CreateDirectory(options.WorkDir);
         Directory.CreateDirectory(options.OutDir);
         var rules = LoadRules();
-        var overlay = PrepareOverlay(rules);
+        var (overlay, chaffSha256) = PrepareOverlay(rules);
 
         var results = new List<RepoResult>();
         foreach (var entry in entries)
@@ -36,7 +50,7 @@ internal sealed class Audit(Options options)
             {
                 AuditRepo(entry, overlay, result);
             }
-            catch (Exception e) when (e is InvalidOperationException or IOException or JsonException)
+            catch (Exception e) when (e is InvalidOperationException or IOException or JsonException or UnauthorizedAccessException or FormatException)
             {
                 result.Status = "failed";
                 result.Errors.Add(e.Message);
@@ -48,11 +62,17 @@ internal sealed class Audit(Options options)
 
         var chaffVersion = Regex.Match(File.ReadAllText(Path.Combine(options.ChaffRoot, "Directory.Build.props")), "<Version>(.*?)</Version>").Groups[1].Value;
         var chaffCommit = Shell.Git(options.ChaffRoot, "rev-parse", "HEAD");
-        Report.Write(options, rules, results, chaffVersion, chaffCommit);
+        Report.Write(options, rules, results, chaffVersion, chaffCommit, chaffSha256);
+        comparison?.Write(options.OutDir, results);
         Console.WriteLine("Summary: " + Path.Combine(options.OutDir, "summary.md"));
 
         return results.All(r => r.Status == "ok") && results.All(r => r.ChaffExceptions.Count == 0) ? 0 : 1;
     }
+
+    private static bool SameDirectory(string first, string second) => string.Equals(
+        Path.TrimEndingDirectorySeparator(Path.GetFullPath(first)),
+        Path.TrimEndingDirectorySeparator(Path.GetFullPath(second)),
+        OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
 
     /// <summary>Rule IDs and default states come from the release-tracking files, so the harness never drifts from the analyzers.</summary>
     private List<Rule> LoadRules()
@@ -87,7 +107,7 @@ internal sealed class Audit(Options options)
     /// CustomAfterMicrosoftCommonTargets: the analyzer, a global config raising the rules to warning, and a per-compilation SARIF log.
     /// The analyzer is copied to a folder named by its hash, so a long-lived compiler server never runs a stale copy.
     /// </summary>
-    private string PrepareOverlay(List<Rule> rules)
+    private (string Path, string ChaffSha256) PrepareOverlay(List<Rule> rules)
     {
         Console.WriteLine("Building Chaff.Analyzers (Release)");
         var project = Path.Combine(options.ChaffRoot, "src", "Chaff.Analyzers", "Chaff.Analyzers.csproj");
@@ -96,11 +116,12 @@ internal sealed class Audit(Options options)
             throw new InvalidOperationException("Chaff.Analyzers build failed:\n" + build.Output);
 
         var dll = Path.Combine(options.ChaffRoot, "src", "Chaff.Analyzers", "bin", "Release", "netstandard2.0", "Chaff.Analyzers.dll");
-        var hash = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(dll)))[..12];
+        var analyzerBytes = File.ReadAllBytes(dll);
+        var hash = Convert.ToHexString(SHA256.HashData(analyzerBytes)).ToLowerInvariant();
         var dir = Path.Combine(options.WorkDir, "_chaff", hash);
         Directory.CreateDirectory(dir);
         var analyzer = Path.Combine(dir, "Chaff.Analyzers.dll");
-        File.Copy(dll, analyzer, overwrite: true);
+        File.WriteAllBytes(analyzer, analyzerBytes);
 
         var config = Path.Combine(dir, options.IncludeOptIn ? "chaff-all.globalconfig" : "chaff-default.globalconfig");
         File.WriteAllLines(config, new[] { "is_global = true", "global_level = 1000" }
@@ -113,16 +134,21 @@ internal sealed class Audit(Options options)
               <PropertyGroup Condition="'$(Language)' == 'C#'">
                 <RunAnalyzers>true</RunAnalyzers>
                 <RunAnalyzersDuringBuild>true</RunAnalyzersDuringBuild>
-                <ErrorLog>$(ChaffSarifDir)/$(MSBuildProjectName)__$(TargetFramework)__$([MSBuild]::StableStringHash($(MSBuildProjectFullPath))).sarif,version=2.1</ErrorLog>
+                <ChaffCompilation>$(ChaffSarifDir)/$(MSBuildProjectName)__$(TargetFramework)__$([MSBuild]::StableStringHash($(MSBuildProjectFullPath)))</ChaffCompilation>
+                <ErrorLog>$(ChaffCompilation).sarif,version=2.1</ErrorLog>
               </PropertyGroup>
               <ItemGroup Condition="'$(Language)' == 'C#'">
-                <Analyzer Include="{analyzer}" />
+                <Analyzer Include="{System.Security.SecurityElement.Escape(analyzer)}" />
                 <!-- EditorConfigFiles, not GlobalAnalyzerConfigFiles: the SDK folds the latter in at evaluation time, before this file loads. -->
-                <EditorConfigFiles Include="{config}" />
+                <EditorConfigFiles Include="{System.Security.SecurityElement.Escape(config)}" />
               </ItemGroup>
+              <Target Name="ChaffRecordExpectedCompilation" BeforeTargets="CoreCompile"
+                      Condition="'$(Language)' == 'C#' And '$(DesignTimeBuild)' != 'true'">
+                <Touch Files="$(ChaffCompilation).expected" AlwaysCreate="true" />
+              </Target>
             </Project>
             """);
-        return overlay;
+        return (overlay, hash);
     }
 
     private void AuditRepo(CorpusEntry entry, string overlay, RepoResult result)
@@ -131,10 +157,7 @@ internal sealed class Audit(Options options)
         Checkout(entry, repoDir);
         CountSource(repoDir, result);
 
-        var sarifDir = Path.Combine(options.WorkDir, "_sarif", entry.Name);
-        Directory.CreateDirectory(sarifDir);
-        foreach (var stale in Directory.EnumerateFiles(sarifDir, "*.sarif"))
-            File.Delete(stale);
+        var sarifRoot = Path.Combine(options.WorkDir, "_sarif", entry.Name, Guid.NewGuid().ToString("N"));
         var logDir = Path.Combine(options.WorkDir, "_logs");
         Directory.CreateDirectory(logDir);
 
@@ -146,12 +169,15 @@ internal sealed class Audit(Options options)
         ];
         var timeout = TimeSpan.FromMinutes(options.TimeoutMinutes);
         var ok = true;
+        var sarif = new SarifReader(repoDir, result);
         using (SdkPin.Apply(repoDir, entry.Sdk))
         {
             result.SdkVersion = Shell.Run("dotnet", ["--version"], repoDir).Output.Trim();
             for (var i = 0; i < entry.Targets.Count; i++)
             {
                 var target = entry.Targets[i];
+                var targetResult = new TargetResult { Target = target };
+                result.Targets.Add(targetResult);
                 var stem = Path.Combine(logDir, entry.Targets.Count == 1 ? entry.Name : $"{entry.Name}-{i + 1}");
 
                 var restore = Shell.Run("dotnet", ["restore", target, "-v:m", .. common], repoDir, stem + ".restore.log", timeout);
@@ -164,6 +190,10 @@ internal sealed class Audit(Options options)
                     continue;
                 }
 
+                var sarifDir = Path.Combine(sarifRoot, (i + 1).ToString(System.Globalization.CultureInfo.InvariantCulture));
+                Directory.CreateDirectory(sarifDir);
+                targetResult.SarifDir = sarifDir;
+                File.Delete(stem + ".build.log");
                 var build = Shell.Run("dotnet",
                 [
                     "build", target, "--no-restore", "--no-incremental", "-c", options.Configuration, "-m", "-nodeReuse:false",
@@ -178,6 +208,7 @@ internal sealed class Audit(Options options)
                     ok = false;
                     result.Errors.AddRange(ErrorLines(build, $"build {target}"));
                 }
+                ok &= sarif.ReadTarget(targetResult);
 
                 // The detailed text log runs to gigabytes on large repos; the binlog holds the same events.
                 if (File.Exists(stem + ".build.log"))
@@ -188,8 +219,9 @@ internal sealed class Audit(Options options)
             }
         }
 
-        SarifReader.Read(sarifDir, repoDir, result);
+        sarif.Complete();
         AddContext(repoDir, result.FindingList);
+        ok &= result.ChaffExceptions.Count == 0;
         result.Status = ok ? "ok" : result.Compilations > 0 ? "partial" : "failed";
     }
 
@@ -201,7 +233,7 @@ internal sealed class Audit(Options options)
         return errors.Count > 0 ? errors.Select(e => $"{step}: {e}") : [$"{step}: exit code {run.ExitCode}"];
     }
 
-    private static void Checkout(CorpusEntry entry, string repoDir)
+    internal static void Checkout(CorpusEntry entry, string repoDir)
     {
         if (!Directory.Exists(Path.Combine(repoDir, ".git")))
         {
@@ -212,20 +244,26 @@ internal sealed class Audit(Options options)
             Shell.Git(repoDir, "remote", "add", "origin", entry.Repo);
         }
 
-        var head = Shell.Run("git", ["rev-parse", "HEAD"], repoDir).Output.Trim();
+        var head = Shell.Run("git", ["rev-parse", "--verify", "HEAD"], repoDir).Output.Trim();
+        var status = Shell.Git(repoDir, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=none");
+        if (status.Length > 0 && !(head == entry.Commit && entry.Sdk is not null && status == "?? global.json\0"))
+            throw new InvalidOperationException($"{repoDir} has local changes. Use a clean checkout or another work directory.");
+
         if (head != entry.Commit)
         {
-            Console.WriteLine($"    fetching {entry.Repo} @ {entry.Commit[..12]}");
+            Console.WriteLine($"    fetching {entry.Repo} @ {entry.Commit[..Math.Min(12, entry.Commit.Length)]}");
             Shell.Git(repoDir, "fetch", "-q", "--depth", "1", "origin", entry.Commit);
-            Shell.Git(repoDir, "checkout", "-q", "--detach", "FETCH_HEAD");
+            Shell.Git(repoDir, "checkout", "-q", "--no-overwrite-ignore", "--detach", "FETCH_HEAD");
         }
 
         if (File.Exists(Path.Combine(repoDir, ".gitmodules")))
-            Shell.Git(repoDir, "submodule", "update", "-q", "--init", "--recursive", "--depth", "1");
-
-        // A run killed mid-build can leave a pinned global.json behind.
-        if (Shell.Git(repoDir, "status", "--porcelain", "--untracked-files=no").Length > 0)
-            Shell.Git(repoDir, "checkout", "-q", "--", ".");
+        {
+            // Existing submodules can contain ignored local files, so only initialize missing checkouts here.
+            var submodules = Shell.Run("git", ["submodule", "status", "--recursive"], repoDir);
+            if (submodules.ExitCode != 0 || submodules.Output.Split('\n').Any(line => line.StartsWith('+') || line.StartsWith('U')))
+                throw new InvalidOperationException($"{repoDir} has submodules that need attention. Use another work directory.");
+            Shell.Git(repoDir, "submodule", "update", "-q", "--init", "--recursive", "--checkout", "--depth", "1");
+        }
 
         head = Shell.Git(repoDir, "rev-parse", "HEAD");
         if (head != entry.Commit)
@@ -254,7 +292,7 @@ internal sealed class Audit(Options options)
             var path = Path.IsPathRooted(finding.FilePath) ? finding.FilePath : Path.Combine(repoDir, finding.FilePath);
             if (!cache.TryGetValue(path, out var lines))
                 cache[path] = lines = File.Exists(path) ? File.ReadAllLines(path) : null;
-            if (lines is null)
+            if (lines is null || finding.Line > lines.Length)
                 continue;
 
             var start = Math.Max(1, finding.Line - ContextRadius);
@@ -262,43 +300,5 @@ internal sealed class Audit(Options options)
             finding.ContextStartLine = start;
             finding.ContextLines = lines[(start - 1)..end];
         }
-    }
-}
-
-/// <summary>Temporarily pins global.json's sdk section (keeping msbuild-sdks and the rest), and puts the file back afterwards.</summary>
-internal sealed class SdkPin : IDisposable
-{
-    private readonly string repoDir;
-    private readonly string path;
-    private readonly bool tracked;
-
-    private SdkPin(string repoDir, string path, bool tracked)
-    {
-        this.repoDir = repoDir;
-        this.path = path;
-        this.tracked = tracked;
-    }
-
-    public static SdkPin? Apply(string repoDir, string? sdk)
-    {
-        if (sdk is null)
-            return null;
-
-        var path = Path.Combine(repoDir, "global.json");
-        var tracked = Shell.Git(repoDir, "ls-files", "--", "global.json").Length > 0;
-        var root = File.Exists(path)
-            ? JsonNode.Parse(File.ReadAllText(path), documentOptions: new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true }) as JsonObject ?? []
-            : [];
-        root["sdk"] = new JsonObject { ["version"] = sdk, ["rollForward"] = "latestFeature", ["allowPrerelease"] = false };
-        File.WriteAllText(path, root.ToJsonString(Json.Options));
-        return new SdkPin(repoDir, path, tracked);
-    }
-
-    public void Dispose()
-    {
-        if (tracked)
-            Shell.Git(repoDir, "checkout", "-q", "--", "global.json");
-        else
-            File.Delete(path);
     }
 }
