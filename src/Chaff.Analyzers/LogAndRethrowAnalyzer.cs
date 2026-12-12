@@ -72,7 +72,7 @@ public sealed class LogAndRethrowAnalyzer : DiagnosticAnalyzer
         // Then semantics: it really is Microsoft.Extensions.Logging's extension on ILogger.
         if (model.GetSymbolInfo(invocation, context.CancellationToken).Symbol is not IMethodSymbol method
             || method.ContainingType is not { Name: "LoggerExtensions" } extensions
-            || extensions.ContainingNamespace?.ToDisplayString() != "Microsoft.Extensions.Logging")
+            || !SymbolNames.IsNamespace(extensions.ContainingNamespace, "Microsoft.Extensions.Logging"))
             return;
 
         context.ReportDiagnostic(Diagnostic.Create(Rule, catchClause.CatchKeyword.GetLocation(), caught.ValueText));

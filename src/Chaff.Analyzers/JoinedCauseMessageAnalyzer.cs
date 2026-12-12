@@ -73,7 +73,7 @@ public sealed class JoinedCauseMessageAnalyzer : DiagnosticAnalyzer
     {
         for (var current = type; current is not null; current = current.BaseType)
         {
-            if (current.Name == "Exception" && current.ContainingNamespace?.ToDisplayString() == "System")
+            if (current.Name == "Exception" && SymbolNames.IsNamespace(current.ContainingNamespace, "System"))
                 return true;
         }
 

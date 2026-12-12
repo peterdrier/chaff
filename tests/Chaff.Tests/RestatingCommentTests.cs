@@ -218,6 +218,31 @@ public class RestatingCommentTests
     }
 
     [Fact]
+    public Task CommentsAndRegionsAreFoundInDirectivesButNotInStringsDocsOrDisabledText() => Test(
+        """
+        public class Lookup
+        {
+            private const string Url = "http://example.com//path"; {|SLOP0006:// ----------|}
+            /* // ---------- inside a block comment */
+            /// <summary>See http://example.com//docs and // ---------- and #region</summary>
+            public int Get(int id)
+            {
+        #if DEBUG {|SLOP0006:// ----------|}
+                var x = "#region not a directive" + '#' + @"// ----------";
+        #endif {|SLOP0006:// ----------|}
+        #if false
+                // ----------
+        {|SLOP0013:#region Disabled|}
+        {|SLOP0013:#endregion|}
+        #endif
+                return id;
+            }
+            {|SLOP0013:#region Real // ----------|}
+            {|SLOP0013:#endregion|}
+        }
+        """).RunAsync();
+
+    [Fact]
     public void Regions_AreOffByDefault()
     {
         // Many teams use regions on purpose: SLOP0013 reports nothing until a repo turns it on.
