@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-Packs Chaff and proves the .nupkg works in a fresh consumer solution.
+Verifies a supplied Chaff .nupkg, or packs the current checkout, in a fresh consumer solution.
 
 .DESCRIPTION
 Builds a two-project consumer that references the packed Chaff package (not the projects) with the SDK
@@ -9,6 +9,7 @@ that `dotnet --version` resolves in the repo root, then checks that:
 - every rule reports from the installed package, with SLOP0013 and SLOP0014 opted in through .editorconfig;
 - <ChaffPreset>warn</ChaffPreset> raises default-on rules (SLOP0001-SLOP0012, SLOP0015-SLOP0017) to warning and leaves SLOP0013 and SLOP0014 off;
 - <ChaffPreset>strict</ChaffPreset> raises every rule to warning, and .editorconfig still overrides it;
+- <ChaffPreset>error</ChaffPreset> fails on default-on rules and respects an override;
 - an unknown <ChaffPreset> fails the build with CHAFF001;
 - generated files stay quiet;
 - no analyzer throws (AD0001) or fails to load (CS8032, CS8033, CS9057);
@@ -22,6 +23,9 @@ Runs on Windows PowerShell 5.1 and PowerShell 7.
 #>
 param(
     [string] $TargetFramework = 'net10.0',
+
+    # CI supplies the exact package destined for NuGet. Local runs can pack from source.
+    [string] $PackagePath,
 
     # Leave the temporary consumer, feed and package folder in place for inspection.
     [switch] $KeepWorkDirectory
@@ -99,10 +103,22 @@ New-Item -ItemType Directory -Path $work, $feed, $packages, $consumer,
     (Join-Path $consumer 'Abstractions'), (Join-Path $consumer 'App') | Out-Null
 Write-Host "Verifying Chaff $version with SDK $sdk targeting $TargetFramework in $work"
 
+$enteredConsumer = $false
 try {
-    Invoke-Dotnet pack (Join-Path $repo 'src/Chaff.CodeFixes/Chaff.CodeFixes.csproj') '-c' 'Release' '-o' $feed '-nologo' '-tl:off' | Out-Null
     $nupkg = Join-Path $feed "Chaff.$version.nupkg"
-    Assert-True (Test-Path -LiteralPath $nupkg) "dotnet pack did not produce $nupkg."
+    if ($PackagePath) {
+        Copy-Item -LiteralPath $PackagePath -Destination $nupkg
+    }
+    else {
+        Push-Location $repo
+        try {
+            Invoke-Dotnet pack 'src/Chaff.CodeFixes/Chaff.CodeFixes.csproj' '-c' 'Release' '-o' $feed '-nologo' '-tl:off' | Out-Null
+        }
+        finally {
+            Pop-Location
+        }
+    }
+    Assert-True (Test-Path -LiteralPath $nupkg -PathType Leaf) "Missing package $nupkg."
 
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $zip = [IO.Compression.ZipFile]::OpenRead($nupkg)
@@ -123,6 +139,10 @@ try {
     # The consumer pins the same SDK, restores Chaff only from the local feed, and uses its own package folder,
     # so a same-version package from nuget.org or an earlier run cannot stand in for this build.
     Write-Utf8 (Join-Path $consumer 'global.json') "{ `"sdk`": { `"version`": `"$sdk`", `"rollForward`": `"disable`" } }"
+    # The CLI resolves global.json relative to its working directory.
+    Push-Location $consumer
+    $enteredConsumer = $true
+    if ((& dotnet --version).Trim() -ne $sdk) { throw "Consumer did not resolve SDK $sdk." }
     Write-Utf8 (Join-Path $consumer 'nuget.config') @"
 <?xml version="1.0" encoding="utf-8"?>
 <configuration>
@@ -266,6 +286,20 @@ public sealed class {NAME}
     Write-Utf8 $editorConfig "root = true`n`n[*.cs]`ndotnet_diagnostic.SLOP0012.severity = none`n"
     Assert-Preset 'Strict' (@((@($defaultOn | Where-Object { $_ -ne 'SLOP0012' }) + 'SLOP0013', 'SLOP0014') | Sort-Object))
 
+    # A non-zero exit alone could mean restore failed. Check the actual IDs and
+    # levels, including the override of an otherwise build-breaking rule.
+    Set-Preset 'error'
+    Write-Utf8 $editorConfig "root = true`n`n[*.cs]`ndotnet_diagnostic.SLOP0012.severity = warning`n"
+    $failedBuild = & dotnet build $appProject '-nologo' '-tl:off' '--no-incremental'
+    $errorExit = $LASTEXITCODE
+    Assert-True ($errorExit -ne 0 -and @($failedBuild | Where-Object { $_ -match 'error SLOP' }).Count -gt 0) `
+        "ChaffPreset error did not fail with Chaff diagnostics:`n$($failedBuild -join "`n")"
+    $results = @(Read-Sarif (Join-Path $consumer 'App/App.sarif') | Where-Object { $_.Id -like 'SLOP*' })
+    $actual = @($results | ForEach-Object { "$($_.Id) $($_.Level)" } | Sort-Object -Unique)
+    $expectedLevels = @($defaultOn | ForEach-Object { if ($_ -eq 'SLOP0012') { "$_ warning" } else { "$_ error" } })
+    Assert-True (($actual -join ', ') -eq ($expectedLevels -join ', ')) `
+        "Unexpected ChaffPreset error severities: $($actual -join ', ')."
+
     Set-Preset 'bogus'
     $bogus = & dotnet build $appProject '-nologo' '-tl:off'
     $bogusExit = $LASTEXITCODE
@@ -288,6 +322,7 @@ public sealed class {NAME}
     Write-Host "Chaff $version package verified with SDK $sdk on $TargetFramework."
 }
 finally {
+    if ($enteredConsumer) { Pop-Location }
     if ($KeepWorkDirectory) {
         Write-Host "Kept $work"
     }

@@ -1,29 +1,53 @@
 name: CI
 
 on:
-  push:
-    branches: [main]
   pull_request:
+  workflow_call:
+    outputs:
+      sha256:
+        description: SHA-256 of the package tested on every supported SDK
+        value: ${{ jobs.build.outputs.sha256 }}
+
+permissions:
+  contents: read
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      sha256: ${{ steps.pack.outputs.sha256 }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
+        id: setup
         with:
           dotnet-version: 10.0.x
+      - name: Pin build SDK
+        run: |
+          printf '{"sdk":{"version":"%s","rollForward":"disable"}}\n' '${{ steps.setup.outputs.dotnet-version }}' > global.json
       - run: dotnet test
-      - run: dotnet pack src/Chaff.CodeFixes -c Release -o artifacts
+      - name: Pack once and record the digest
+        id: pack
+        shell: bash
+        run: |
+          dotnet pack src/Chaff.CodeFixes -c Release -o nupkg
+          echo "sha256=$(sha256sum nupkg/*.nupkg | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: chaff-package
+          path: nupkg/*.nupkg
+          if-no-files-found: error
+          overwrite: true
 
   package:
+    needs: build
     name: Package (SDK ${{ matrix.sdk }}, ${{ matrix.tfm }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         include:
-          # 8.0.1xx ships Roslyn 4.8, the oldest compiler Chaff supports; 9.0.1xx ships Roslyn 4.12.
+          # 8.0.1xx ships Roslyn 4.8, the oldest compiler Chaff supports.
           - sdk: 8.0.1xx
             tfm: net8.0
           - sdk: 9.0.1xx
@@ -36,10 +60,18 @@ jobs:
         id: setup
         with:
           dotnet-version: ${{ matrix.sdk }}
-      # The runner image has other SDKs installed; pin the one under test for the pack and the consumer.
-      - name: Pin SDK in global.json
+      - name: Pin consumer SDK
         run: |
           printf '{"sdk":{"version":"%s","rollForward":"disable"}}\n' '${{ steps.setup.outputs.dotnet-version }}' > global.json
-      - name: Pack and verify the package
+      - uses: actions/download-artifact@v4
+        with:
+          name: chaff-package
+          path: nupkg
+      - name: Verify the packed artifact
         shell: pwsh
-        run: ./scripts/verify-package.ps1 -TargetFramework ${{ matrix.tfm }}
+        run: |
+          $package = Get-Item nupkg/*.nupkg
+          if ((Get-FileHash $package.FullName -Algorithm SHA256).Hash -ne '${{ needs.build.outputs.sha256 }}') {
+              throw 'The downloaded package differs from the build output.'
+          }
+          ./scripts/verify-package.ps1 -TargetFramework ${{ matrix.tfm }} -PackagePath $package.FullName
