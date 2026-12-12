@@ -6,5 +6,9 @@
   <Folder Name="/tests/">
     <Project Path="tests/Chaff.Tests/Chaff.Tests.csproj" />
     <Project Path="tests/Chaff.Dogfood/Chaff.Dogfood.csproj" />
+    <Project Path="tests/CorpusAudit.Tests/CorpusAudit.Tests.csproj" />
+  </Folder>
+  <Folder Name="/tools/">
+    <Project Path="tools/corpus-audit/CorpusAudit.csproj" />
   </Folder>
 </Solution>

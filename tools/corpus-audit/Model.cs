@@ -103,8 +103,18 @@ internal sealed class RepoResult
     public int ThirdPartyAnalyzerExceptions { get; set; }
     public List<string> Errors { get; } = [];
     public List<string> Logs { get; } = [];
+    public List<TargetResult> Targets { get; } = [];
 
     [JsonIgnore] public TimingTotals Timing { get; } = new();
     [JsonIgnore] public List<Finding> FindingList { get; } = [];
     [JsonIgnore] public List<AnalyzerException> ChaffExceptions { get; } = [];
+}
+
+internal sealed class TargetResult
+{
+    public required string Target { get; init; }
+    public string? SarifDir { get; set; }
+    public int ExpectedCompilations { get; set; }
+    public int ValidCompilations { get; set; }
+    public int CompilationsWithChaff { get; set; }
 }
