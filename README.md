@@ -101,6 +101,8 @@ dotnet pack src/Chaff.CodeFixes -c Release -o artifacts
 pwsh scripts/verify-package.ps1 -TargetFramework net10.0
 ```
 
-`verify-package.ps1` (PowerShell 7 or Windows PowerShell 5.1) packs Chaff, installs the `.nupkg` in a throwaway consumer on the current SDK, and checks the rules, the `ChaffPreset` presets, generated-code silence, and the `dotnet format` fix. CI runs it on SDK 8.0.1xx (Roslyn 4.8), 9.0.1xx, and 10.0.
+`verify-package.ps1` (PowerShell 7 or Windows PowerShell 5.1) packs Chaff, installs the `.nupkg` in a throwaway consumer on the current SDK, and checks the rules, the `ChaffPreset` presets, generated-code silence, and the `dotnet format` fix. Supply `-PackagePath` to test an existing package without rebuilding it.
+
+CI packs once and tests the same artifact on SDK 8.0.1xx (Roslyn 4.8), 9.0.1xx, and 10.0. Publication requires all three consumer builds and a matching SHA-256 digest.
 
 The package version lives in `Directory.Build.props`. Contributor rules, including the autofix policy, are in [CLAUDE.md](https://github.com/peterdrier/chaff/blob/main/CLAUDE.md).
