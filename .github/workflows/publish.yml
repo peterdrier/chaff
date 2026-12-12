@@ -14,16 +14,18 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
-  id-token: write
+  contents: read
 
 concurrency:
   group: publish-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
-  publish:
-    name: Pack and push
+  version:
+    name: Check release version
+    outputs:
+      release: ${{ steps.version.outputs.release }}
+      version: ${{ steps.version.outputs.version }}
     runs-on: ubuntu-latest
 
     steps:
@@ -44,6 +46,10 @@ jobs:
             if git ls-remote --exit-code --tags origin "refs/tags/v$version" > /dev/null; then
               echo "Tag v$version already exists; nothing to release."
               release=false
+            elif [ "$?" -ne 2 ]; then
+              # Only exit code 2 means the remote was reachable and the tag was absent.
+              echo "::error::Could not determine whether v$version has already been published."
+              exit 1
             fi
           fi
           echo "release=$release" >> "$GITHUB_OUTPUT"
@@ -52,44 +58,54 @@ jobs:
         if: github.ref_type == 'tag'
         shell: bash
         run: |
-          if [ "v${{ steps.version.outputs.version }}" != "${{ github.ref_name }}" ]; then
-            echo "::error::Tag ${{ github.ref_name }} does not match Directory.Build.props version ${{ steps.version.outputs.version }}."
+          if [ "v${{ steps.version.outputs.version }}" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match Directory.Build.props version ${{ steps.version.outputs.version }}."
             exit 1
           fi
 
-      - name: Set up .NET
-        if: steps.version.outputs.release == 'true'
-        uses: actions/setup-dotnet@v4
+  # Every push to main runs CI, even when the version already has a tag.
+  verify:
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    needs: [version, verify]
+    if: needs.version.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
-
-      - name: Test
-        if: steps.version.outputs.release == 'true'
-        run: dotnet test
-
-      - name: Pack
-        if: steps.version.outputs.release == 'true'
-        run: dotnet pack src/Chaff.CodeFixes/Chaff.CodeFixes.csproj --configuration Release --output nupkg
-
+      - uses: actions/download-artifact@v4
+        with:
+          name: chaff-package
+          path: nupkg
+      - name: Check the verified package before obtaining credentials
+        env:
+          PACKAGE_SHA256: ${{ needs.verify.outputs.sha256 }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          echo "$PACKAGE_SHA256  nupkg/Chaff.$VERSION.nupkg" | sha256sum --check
       - name: NuGet login
-        if: steps.version.outputs.release == 'true'
         uses: NuGet/login@v1
         id: login
         with:
           user: drierp
 
       - name: Push
-        if: steps.version.outputs.release == 'true'
         run: >
-          dotnet nuget push nupkg/*.nupkg
+          dotnet nuget push "nupkg/Chaff.${{ needs.version.outputs.version }}.nupkg"
           --source https://api.nuget.org/v3/index.json
           --api-key ${{ steps.login.outputs.NUGET_API_KEY }}
           --skip-duplicate
 
       - name: Tag release
-        if: steps.version.outputs.release == 'true' && github.event_name == 'push' && github.ref_type == 'branch'
+        if: github.event_name == 'push' && github.ref_type == 'branch'
         shell: bash
         run: |
-          tag="v${{ steps.version.outputs.version }}"
+          tag="v${{ needs.version.outputs.version }}"
           git tag "$tag" "$GITHUB_SHA"
           git push origin "refs/tags/$tag"
