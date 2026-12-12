@@ -112,6 +112,14 @@ public sealed class BroadExceptionAssertionAnalyzer : DiagnosticAnalyzer
             if (method.Parameters.Length >= 2 && method.Parameters[0].Type.SpecialType == SpecialType.System_String)
                 return;
 
+            // xUnit v3 runs a supplied inspector even when the caller discards the exception.
+            if (method.ContainingNamespace.Name == "Xunit"
+                && method.Parameters.Length == 2 && invocation.ArgumentList.Arguments.Count == 2
+                && method.Parameters[1].Type is INamedTypeSymbol { DelegateInvokeMethod: { Parameters.Length: 1 } inspect }
+                && inspect.ReturnType.SpecialType == SpecialType.System_String
+                && SymbolEqualityComparer.Default.Equals(inspect.Parameters[0].Type, exceptionType))
+                return;
+
             if (IsResultDiscarded(invocation, context.SemanticModel, context.CancellationToken))
                 Report(context, invocation, exceptionType);
 

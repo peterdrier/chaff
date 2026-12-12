@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Diagnostics;
 
 namespace Chaff;
@@ -39,7 +40,9 @@ public sealed class RewrittenInheritedDocAnalyzer : DiagnosticAnalyzer
         var symbol = context.Symbol;
         foreach (var declaration in DocComments.Declarations(symbol, context.CancellationToken))
         {
-            if (DocComments.Find(declaration, context.CancellationToken) is not { } block
+            // Every event in a field declaration shares the text, but only the first symbol was checked.
+            if (declaration is EventFieldDeclarationSyntax { Declaration.Variables.Count: > 1 }
+                || DocComments.Find(declaration, context.CancellationToken) is not { } block
                 || !InheritedDocs.Reports(symbol, block.Text, words, context.CancellationToken, out var baseTexts))
                 continue;
 

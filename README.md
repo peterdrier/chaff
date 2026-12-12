@@ -78,7 +78,7 @@ chaff_max_test_words = 10
 
 > **If an autofix could possibly introduce a bug, it does not ship. If a fix can't be made perfect, the rule ships as a diagnostic with no fix.**
 
-SLOP0002 offers a fix for eligible identical single-line XML documentation on a member with one documented base. The other rules are diagnostic-only. For example, deleting comment lines can change `CallerLineNumber`, simplifying an interpolation can change `CallerArgumentExpression`, and removing optional defaults can break other build configurations.
+SLOP0002 offers a fix for eligible identical single-line XML documentation on a member with one documented base. It skips declarations that share a summary across multiple events. The other rules are diagnostic-only. For example, deleting comment lines can change `CallerLineNumber`, simplifying an interpolation can change `CallerArgumentExpression`, and removing optional defaults can break other build configurations.
 
 The [dogfooding project](tests/Chaff.Dogfood/) builds labeled examples of all seventeen rules. Automated analyzer and code-fix assertions live in `tests/Chaff.Tests`.
 

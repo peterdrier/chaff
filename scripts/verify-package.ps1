@@ -279,11 +279,31 @@ public sealed class {NAME}
     $expectedPositive = [regex]::Replace([IO.File]::ReadAllText($positive),
         '/// <summary>Writes progress to the audit stream\.</summary>(\r?\n\s*public override void Run\(\))', '/// <inheritdoc />$1')
 
+    # Both events receive the same XML, but only Updated has a member to inherit from.
+    Write-Utf8 (Join-Path $consumer 'App/SharedEvents.cs') @'
+using System;
+public interface ISource
+{
+    /// <summary>Raised after a successful synchronization.</summary>
+    event Action? Updated;
+}
+public class Source : ISource
+{
+    /// <summary>Raised after a successful synchronization.</summary>
+    public event Action? Updated, Synced;
+    public void Raise() { Updated?.Invoke(); Synced?.Invoke(); }
+}
+'@
+    Write-Utf8 $appProject $appProjectText.Replace('<ItemGroup>', '<PropertyGroup><DocumentationFile>events.xml</DocumentationFile><NoWarn>$(NoWarn);CS1591</NoWarn></PropertyGroup><ItemGroup>')
+
     Invoke-Dotnet format analyzers (Join-Path $consumer 'App/App.csproj') '--diagnostics' 'SLOP0002' '--severity' 'info' | Out-Null
     Assert-True ([IO.File]::ReadAllText($positive) -ceq $expectedPositive) 'dotnet format did not rewrite only the eligible SLOP0002 summary in PositiveExamples.cs.'
 
     $afterFormat = @(Build-Consumer $consumer)
     Assert-True (@($afterFormat | Where-Object { $_.Id -eq 'SLOP0002' }).Count -eq 0) 'SLOP0002 still reports after dotnet format.'
+    $xml = [xml](Get-Content -Raw -LiteralPath (Join-Path $consumer 'App/events.xml'))
+    $sibling = $xml.SelectSingleNode("/doc/members/member[@name='E:Source.Synced']/summary")
+    Assert-True ($null -ne $sibling -and $sibling.InnerText -eq 'Raised after a successful synchronization.') 'Formatting lost the sibling event summary.'
 
     Write-Host "Chaff $version package verified with SDK $sdk on $TargetFramework."
 }

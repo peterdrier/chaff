@@ -320,16 +320,18 @@ public sealed class DeadOptionalParameterAnalyzer : DiagnosticAnalyzer
 
         private static bool MatchesDefaultValue(IOperation value, object? explicitDefault)
         {
-            while (value is IConversionOperation { IsImplicit: true } conversion)
-                value = conversion.Operand;
+            // Stripping conversions turns a boxed or lifted default(int) into the null
+            // default of object or int?. Only compare values in the parameter's domain.
+            if (value.ConstantValue.HasValue)
+                return Equals(value.ConstantValue.Value, explicitDefault);
 
-            if (value is IDefaultValueOperation)
-                return IsZeroOrNull(explicitDefault);
+            if (value is IConversionOperation { OperatorMethod: null, Type: INamedTypeSymbol target } lift
+                && target.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T
+                && SymbolEqualityComparer.Default.Equals(target.TypeArguments[0], lift.Operand.Type))
+                return explicitDefault is not null && lift.Operand.ConstantValue.HasValue
+                    && Equals(lift.Operand.ConstantValue.Value, explicitDefault);
 
-            if (!value.ConstantValue.HasValue)
-                return false;
-
-            return ConstantEquals(value.ConstantValue.Value, explicitDefault);
+            return value is IDefaultValueOperation && IsZeroOrNull(explicitDefault);
         }
 
         private static bool IsZeroOrNull(object? value) => value switch
@@ -350,29 +352,5 @@ public sealed class DeadOptionalParameterAnalyzer : DiagnosticAnalyzer
             decimal v => v == 0m,
             _ => false,
         };
-
-        private static bool ConstantEquals(object? a, object? b)
-        {
-            if (Equals(a, b))
-                return true;
-
-            if (a is null || b is null)
-                return false;
-
-            if (a is IConvertible && b is IConvertible && a is not string && b is not string)
-            {
-                try
-                {
-                    return Convert.ToDecimal(a, System.Globalization.CultureInfo.InvariantCulture)
-                        == Convert.ToDecimal(b, System.Globalization.CultureInfo.InvariantCulture);
-                }
-                catch
-                {
-                    return false;
-                }
-            }
-
-            return false;
-        }
     }
 }

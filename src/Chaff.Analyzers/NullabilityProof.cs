@@ -17,7 +17,7 @@ namespace Chaff;
 /// </summary>
 /// <remarks>
 /// A guard on a field, property or captured variable holds only until the next call, object creation, <c>await</c>,
-/// assignment, increment, <c>yield</c>, <c>foreach</c> or query; between those, like the compiler, this assumes a
+/// property/indexer read, assignment, increment, <c>yield</c>, <c>foreach</c> or query; between those, like the compiler, this assumes a
 /// property read twice returns the same value.
 /// </remarks>
 internal static class NullabilityProof
@@ -25,6 +25,8 @@ internal static class NullabilityProof
     /// <summary>True when <paramref name="expression"/> is non-null at its position and that is not merely declared.</summary>
     public static bool IsProvenNonNull(ExpressionSyntax expression, SemanticModel model, int depth, CancellationToken ct)
     {
+        if (HasUntrustedConversion(expression, model, ct))
+            return false;
         expression = Unwrap(expression);
         if (expression.IsKind(SyntaxKind.SuppressNullableWarningExpression))
             return false;
@@ -53,7 +55,8 @@ internal static class NullabilityProof
                 return IsProvenNonNull(conditional.WhenTrue, model, depth - 1, ct)
                     && IsProvenNonNull(conditional.WhenFalse, model, depth - 1, ct);
             case BinaryExpressionSyntax coalesce when coalesce.IsKind(SyntaxKind.CoalesceExpression):
-                return IsProvenNonNull(coalesce.Right, model, depth - 1, ct);
+                return model.GetOperation(coalesce, ct) is ICoalesceOperation { ValueConversion.IsUserDefined: false }
+                    && IsProvenNonNull(coalesce.Right, model, depth - 1, ct);
         }
 
         switch (model.GetSymbolInfo(expression, ct).Symbol)
@@ -87,6 +90,11 @@ internal static class NullabilityProof
         {
             case SyntaxKind.ObjectCreationExpression:
             case SyntaxKind.ImplicitObjectCreationExpression:
+                // `new T()` can be default(Nullable<U>) under only a `new()` constraint.
+                var createdType = model.GetTypeInfo(expression, ct).Type;
+                return createdType is { IsReferenceType: true }
+                    || (createdType is { IsValueType: true }
+                        && createdType.OriginalDefinition.SpecialType != SpecialType.System_Nullable_T);
             case SyntaxKind.AnonymousObjectCreationExpression:
             case SyntaxKind.ArrayCreationExpression:
             case SyntaxKind.ImplicitArrayCreationExpression:
@@ -236,6 +244,8 @@ internal static class NullabilityProof
     /// <summary>A value stored into a local: inherently non-null, or itself proven non-null.</summary>
     private static bool IsProvenValue(ExpressionSyntax value, SemanticModel model, int depth, CancellationToken ct)
     {
+        if (HasUntrustedConversion(value, model, ct))
+            return false;
         value = Unwrap(value);
         if (value.IsKind(SyntaxKind.SuppressNullableWarningExpression))
             return false;
@@ -251,6 +261,17 @@ internal static class NullabilityProof
             return false;
 
         return IsFlowProven(value, model, depth, ct);
+    }
+
+    private static bool HasUntrustedConversion(ExpressionSyntax value, SemanticModel model, CancellationToken ct)
+    {
+        var conversion = model.GetConversion(value, ct);
+        if (conversion.IsUserDefined || conversion.IsDynamic)
+            return true;
+
+        return Unwrap(value) is CastExpressionSyntax cast
+            && model.GetOperation(cast, ct) is IConversionOperation operation
+            && (operation.OperatorMethod is not null || operation.Operand.Type?.TypeKind == TypeKind.Dynamic);
     }
 
     /// <summary>
@@ -339,8 +360,8 @@ internal static class NullabilityProof
 
         for (var i = statements.IndexOf(statement) - 1; i >= 0; i--)
         {
-            if (TryGetStatementGuard(statements[i], target, model, depth, ct, out var survivingBranch))
-                guards.Add((statements[i].Span.End, survivingBranch));
+            if (TryGetStatementGuard(statements[i], target, model, depth, ct, out var end, out var survivingBranch))
+                guards.Add((end, survivingBranch));
         }
     }
 
@@ -350,8 +371,9 @@ internal static class NullabilityProof
     /// When an early-exit <c>if</c> has a surviving branch, <paramref name="survivingBranch"/> is returned so the
     /// caller can check that branch for invalidating writes or side effects.
     /// </summary>
-    private static bool TryGetStatementGuard(StatementSyntax statement, List<ISymbol> target, SemanticModel model, int depth, CancellationToken ct, out SyntaxNode? survivingBranch)
+    private static bool TryGetStatementGuard(StatementSyntax statement, List<ISymbol> target, SemanticModel model, int depth, CancellationToken ct, out int end, out SyntaxNode? survivingBranch)
     {
+        end = statement.Span.End;
         survivingBranch = null;
         switch (statement)
         {
@@ -373,14 +395,25 @@ internal static class NullabilityProof
                 return false;
 
             case ExpressionStatementSyntax { Expression: var expression }:
-                return IsThrowCoalesce(expression, target, model, ct)
-                    || (Unwrap(expression) is AssignmentExpressionSyntax assignment
-                        && target[target.Count - 1] is not IPropertySymbol
-                        && SamePath(PathOf(assignment.Left, null, model, ct), target)
-                        && IsNonNullAssignment(assignment, model, depth, ct));
+                if (IsThrowCoalesce(expression, target, model, ct, out var coalesceEnd))
+                {
+                    end = coalesceEnd;
+                    return true;
+                }
+
+                return Unwrap(expression) is AssignmentExpressionSyntax assignment
+                    && target[target.Count - 1] is not IPropertySymbol
+                    && SamePath(PathOf(assignment.Left, null, model, ct), target)
+                    && IsNonNullAssignment(assignment, model, depth, ct);
 
             case LocalDeclarationStatementSyntax local:
-                return local.Declaration.Variables.Any(v => v.Initializer is { } initializer && IsThrowCoalesce(initializer.Value, target, model, ct));
+                foreach (var declarator in local.Declaration.Variables)
+                {
+                    if (declarator.Initializer is { } initializer && IsThrowCoalesce(initializer.Value, target, model, ct, out end))
+                        return true;
+                }
+
+                return false;
 
             default:
                 return false;
@@ -394,15 +427,27 @@ internal static class NullabilityProof
     }
 
     /// <summary>`x ?? throw ...`, alone or as the value of an assignment.</summary>
-    private static bool IsThrowCoalesce(ExpressionSyntax expression, List<ISymbol> target, SemanticModel model, CancellationToken ct)
+    private static bool IsThrowCoalesce(ExpressionSyntax expression, List<ISymbol> target, SemanticModel model, CancellationToken ct, out int end)
     {
+        end = expression.Span.End;
         expression = Unwrap(expression);
-        if (expression is AssignmentExpressionSyntax assignment && assignment.IsKind(SyntaxKind.SimpleAssignmentExpression))
-            expression = Unwrap(assignment.Right);
+        var assignment = expression as AssignmentExpressionSyntax;
+        var value = assignment is null ? expression : assignment.Right;
+        if (Unwrap(value) is not BinaryExpressionSyntax { Right: ThrowExpressionSyntax } coalesce
+            || !coalesce.IsKind(SyntaxKind.CoalesceExpression)
+            || HasUntrustedConversion(value, model, ct)
+            || !ImpliedByNonNull(coalesce.Left, null, target, model, ct))
+            return false;
 
-        return expression is BinaryExpressionSyntax { Right: ThrowExpressionSyntax } coalesce
-            && coalesce.IsKind(SyntaxKind.CoalesceExpression)
-            && ImpliedByNonNull(coalesce.Left, null, target, model, ct);
+        // A setter or deconstruction can execute arbitrary code after the RHS guard.
+        if (assignment is not null && (!assignment.IsKind(SyntaxKind.SimpleAssignmentExpression)
+            || (model.GetSymbolInfo(assignment.Left, ct).Symbol is not (ILocalSymbol or IParameterSymbol or IFieldSymbol or IDiscardSymbol)
+                && model.GetOperation(assignment.Left, ct) is not IDiscardOperation)))
+            return false;
+
+        // Later declarators still execute after the check.
+        end = coalesce.Span.End;
+        return true;
     }
 
     /// <summary>When <paramref name="condition"/> evaluates to <paramref name="whenTrue"/>, <paramref name="target"/> is non-null.</summary>
@@ -422,7 +467,17 @@ internal static class NullabilityProof
                 var right = Implies(binary.Right, whenTrue, target, model, ct);
 
                 // `a && b` is true only when both are; `a || b` is false only when both are.
-                return condition.IsKind(SyntaxKind.LogicalAndExpression) == whenTrue ? left || right : left && right;
+                // A proof in the left operand must survive the right operand whenever it is evaluated.
+                // A proof in the right operand is already after those effects.
+                if (condition.IsKind(SyntaxKind.LogicalAndExpression) != whenTrue)
+                    return left && right;
+                if (right || !left)
+                    return right;
+
+                var function = binary.Ancestors().FirstOrDefault(IsFunctionBoundary);
+                var variable = target.Count == 1 && target[0] is ILocalSymbol or IParameterSymbol
+                    && function is not null && IsDeclaredWithin(target[0], function) ? target[0] : null;
+                return !HasInvalidation(binary.Right, binary.Right.Span, variable, model, ct);
             }
 
             case SyntaxKind.EqualsExpression:
@@ -620,6 +675,12 @@ internal static class NullabilityProof
         var end = use.SpanStart;
         for (var node = use.Parent; node is not null && node != function; node = node.Parent)
         {
+            // A constructor runs before members of its initializer, even though its
+            // full syntax span includes the use and won't fit inside the scan below.
+            if (variable is null && node is InitializerExpressionSyntax { Parent: BaseObjectCreationExpressionSyntax }
+                && node.SpanStart >= guardEnd)
+                return true;
+
             if (node is CommonForEachStatementSyntax or ForStatementSyntax or WhileStatementSyntax or DoStatementSyntax
                 && node.SpanStart >= guardEnd && node.Span.End > end)
             {
@@ -638,7 +699,7 @@ internal static class NullabilityProof
                 continue;
 
             var invalidates = variable is null
-                ? IsSideEffect(node)
+                ? IsSideEffect(node, model, ct)
                 : node is IdentifierNameSyntax identifier
                     && identifier.Identifier.ValueText == variable.Name
                     && IsWrite(identifier)
@@ -650,7 +711,7 @@ internal static class NullabilityProof
         return false;
     }
 
-    private static bool IsSideEffect(SyntaxNode node)
+    private static bool IsSideEffect(SyntaxNode node, SemanticModel model, CancellationToken ct)
     {
         switch (node.Kind())
         {
@@ -667,8 +728,16 @@ internal static class NullabilityProof
             case SyntaxKind.ForEachVariableStatement:
             case SyntaxKind.QueryExpression:
                 return true;
+            case SyntaxKind.IdentifierName:
+            case SyntaxKind.SimpleMemberAccessExpression:
+            case SyntaxKind.MemberBindingExpression:
+            case SyntaxKind.ElementAccessExpression:
+            case SyntaxKind.ElementBindingExpression:
+                return model.GetSymbolInfo(node, ct).Symbol is IPropertySymbol
+                    || (node is ExpressionSyntax value && HasUntrustedConversion(value, model, ct));
             default:
-                return node is AssignmentExpressionSyntax;
+                return node is AssignmentExpressionSyntax
+                    || (node is ExpressionSyntax expression && HasUntrustedConversion(expression, model, ct));
         }
     }
 

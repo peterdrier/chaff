@@ -82,8 +82,6 @@ public sealed class RestatingCommentAnalyzer : DiagnosticAnalyzer
     // The first characters of a `//` comment and of a directive.
     private static readonly char[] TriviaStarts = { '/', '#' };
 
-    private static readonly Regex FrameText = new(@"\b(?:copyright|licen[cs]e[ds]?)\b", Options | RegexOptions.IgnoreCase);
-
     private static readonly ImmutableHashSet<string> MeaningfulWords = ImmutableHashSet.Create(
         StringComparer.Ordinal,
         "not", "never", "no", "except", "unless", "without", "only", "because", "since",
@@ -180,7 +178,7 @@ public sealed class RestatingCommentAnalyzer : DiagnosticAnalyzer
 
         if (IsDividerBanner(body))
         {
-            if (!FramesLicenseOrDiagram(trivia))
+            if (!SectionBannerAnalyzer.InExemptBlock(trivia))
             {
                 context.ReportDiagnostic(Diagnostic.Create(
                     RestatingRule,
@@ -190,6 +188,9 @@ public sealed class RestatingCommentAnalyzer : DiagnosticAnalyzer
 
             return;
         }
+
+        if (SectionBannerAnalyzer.IsBanner(trivia, raw, out _))
+            return;
 
         if (AaaScaffold.IsMatch(body) && IsStandaloneAaaComment(trivia))
         {
@@ -319,50 +320,6 @@ public sealed class RestatingCommentAnalyzer : DiagnosticAnalyzer
         }
 
         return symbolCount >= 4;
-    }
-
-    /// <summary>
-    /// A divider in a comment block that holds a copyright or license notice, or an ASCII diagram
-    /// (lines starting with <c>|</c> or <c>+-</c>), is part of that frame or drawing.
-    /// </summary>
-    private static bool FramesLicenseOrDiagram(SyntaxTrivia divider)
-    {
-        var token = divider.Token;
-        var list = token.LeadingTrivia.Contains(divider) ? token.LeadingTrivia : token.TrailingTrivia;
-        var index = list.IndexOf(divider);
-        if (index < 0)
-            return false;
-
-        foreach (var direction in new[] { -1, 1 })
-        {
-            var eols = 0;
-            for (var i = index + direction; i >= 0 && i < list.Count; i += direction)
-            {
-                var trivia = list[i];
-                if (trivia.IsKind(SyntaxKind.WhitespaceTrivia))
-                    continue;
-                if (trivia.IsKind(SyntaxKind.EndOfLineTrivia))
-                {
-                    if (++eols > 1)
-                        break;
-                    continue;
-                }
-
-                if (!trivia.IsKind(SyntaxKind.SingleLineCommentTrivia) && !trivia.IsKind(SyntaxKind.MultiLineCommentTrivia))
-                    break;
-
-                eols = 0;
-                var text = trivia.ToString();
-                if (FrameText.IsMatch(text))
-                    return true;
-
-                var line = trivia.IsKind(SyntaxKind.SingleLineCommentTrivia) ? text.TrimStart('/').Trim() : "";
-                if (line.StartsWith("|", StringComparison.Ordinal) || line.StartsWith("+-", StringComparison.Ordinal))
-                    return true;
-            }
-        }
-
-        return false;
     }
 
     private static bool IsStandaloneAaaComment(SyntaxTrivia trivia) => IsLeading(trivia);

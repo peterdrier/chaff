@@ -17,8 +17,10 @@ public class BroadExceptionAssertionTests
             public static class Assert
             {
                 public static T Throws<T>(Action action) where T : Exception => default!;
+                public static T Throws<T>(Action action, Func<T, string> inspector) where T : Exception => default!;
                 public static T Throws<T>(string paramName, Action action) where T : ArgumentException => default!;
                 public static Task<T> ThrowsAsync<T>(Func<Task> action) where T : Exception => Task.FromResult<T>(default!);
+                public static Task<T> ThrowsAsync<T>(Func<Task> action, Func<T, string> inspector) where T : Exception => Task.FromResult<T>(default!);
             }
         }
 
@@ -83,6 +85,21 @@ public class BroadExceptionAssertionTests
                 _ = [|Assert.Throws<ArgumentOutOfRangeException>(act)|];
                 [|act.Should().Throw<NotSupportedException>()|];
                 await [|asyncAct.Should().ThrowAsync<InvalidOperationException>()|];
+            }
+        }
+        """).RunAsync();
+
+    [Fact]
+    public Task InspectorsCheckTheExceptionEvenWhenDiscarded() => Test(
+        Stubs + """
+        public class ServiceTests
+        {
+            public async Task Check(Action act, Func<Task> asyncAct)
+            {
+                Assert.Throws<InvalidOperationException>(act, ex => ex.Message == "test" ? null : "wrong message");
+                await Assert.ThrowsAsync<ArgumentException>(inspector: ex => ex.ParamName == "id" ? null : "wrong parameter", action: asyncAct);
+                [|Assert.Throws<InvalidOperationException>(act)|];
+                await [|Assert.ThrowsAsync<ArgumentException>(asyncAct)|];
             }
         }
         """).RunAsync();
