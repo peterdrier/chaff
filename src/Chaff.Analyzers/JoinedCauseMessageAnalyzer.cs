@@ -23,12 +23,13 @@ public sealed class JoinedCauseMessageAnalyzer : DiagnosticAnalyzer
         defaultSeverity: DiagnosticSeverity.Info,
         isEnabledByDefault: true,
         helpLinkUri: HelpLinks.For(DiagnosticId),
-        description: "Exception and error log messages that say 'invalid or expired' or 'not found or unauthorized' hide which check actually failed.");
+        description: "Exception and error log messages that say 'invalid or expired', 'missing/corrupt' or 'not found or unauthorized' hide which check actually failed.");
 
-    private const string FailureTerm = @"(?:invalid|expired|missing|not\s+found|unauthorized|forbidden|disabled|closed|corrupt(?:ed)?|unknown|failed|malformed|revoked|denied|does\s+not\s+exist)";
+    private const string FailureTerm = @"(?:invalid|expired|missing|not\s+found|not\s+valid|no\s+longer\s+valid|unauthorized|forbidden|disabled|closed|corrupt(?:ed)?|unknown|failed|malformed|revoked|denied|does\s+not\s+exist)";
 
+    // Two failure terms joined by "or" or "/": "invalid or expired", "missing/corrupt", "not valid or has expired".
     private static readonly Regex JoinedCause = new(
-        $@"\b{FailureTerm}\s+or\s+(?:(?:is|was|has|been|already)\s+)?{FailureTerm}\b",
+        $@"\b{FailureTerm}(?:\s+or\s+|\s*/\s*)(?:(?:is|was|has|been|already)\s+)?{FailureTerm}\b",
         RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
 
     private static readonly ImmutableHashSet<string> ErrorLogMethods = ImmutableHashSet.Create(
@@ -73,7 +74,7 @@ public sealed class JoinedCauseMessageAnalyzer : DiagnosticAnalyzer
     {
         for (var current = type; current is not null; current = current.BaseType)
         {
-            if (current.Name == "Exception" && current.ContainingNamespace?.ToDisplayString() == "System")
+            if (current.Name == "Exception" && SymbolNames.IsNamespace(current.ContainingNamespace, "System"))
                 return true;
         }
 

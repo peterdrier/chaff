@@ -74,7 +74,7 @@ internal static class InheritedDocs
     /// SLOP0002's full report condition for one doc block: no <c>&lt;inheritdoc</c>, a documented source base, and a
     /// block that only paraphrases it.
     /// </summary>
-    public static bool Reports(ISymbol symbol, string block, CancellationToken ct, out IReadOnlyList<string> baseTexts)
+    public static bool Reports(ISymbol symbol, string block, DocWordCache cache, CancellationToken ct, out IReadOnlyList<string> baseTexts)
     {
         baseTexts = Array.Empty<string>();
         if (symbol.Kind is not (SymbolKind.Method or SymbolKind.Property or SymbolKind.Event)
@@ -85,17 +85,34 @@ internal static class InheritedDocs
         if (bases.Count == 0 || bases.Any(b => !b.OriginalDefinition.Locations.Any(l => l.IsInSource)))
             return false;
 
-        baseTexts = bases.Select(b => Text(b, ct)).ToList();
+        baseTexts = bases.Select(b => cache.DocText(b.OriginalDefinition, definition => Text(definition, ct))).ToList();
         if (baseTexts.All(string.IsNullOrWhiteSpace))
             return false;
 
-        var declaration = RedundantDocAnalyzer.DeclarationWords(symbol);
         var elements = Elements(block).ToList();
-        return elements.Count > 0 && baseTexts.Any(text =>
+        if (elements.Count == 0)
+            return false;
+
+        // Built once per call, not once per element and base element pair.
+        var declaration = RedundantDocAnalyzer.DeclarationWords(symbol, cache);
+        var baseWords = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        HashSet<string> BaseWords(string baseRaw)
         {
-            var baseElements = Elements(text).ToLookup(element => element.Key, element => element.Text);
+            if (!baseWords.TryGetValue(baseRaw, out var words))
+            {
+                words = new HashSet<string>(StringComparer.Ordinal);
+                AddWords(words, baseRaw);
+                baseWords[baseRaw] = words;
+            }
+
+            return words;
+        }
+
+        return baseTexts.Any(text =>
+        {
+            var baseElements = cache.DocElements(text, t => Elements(t).ToLookup(element => element.Key, element => element.Text));
             return elements.All(element => baseElements[element.Key].Any(baseElement =>
-                IsParaphraseOfBase(symbol, declaration, element.Text, Prose(element.Text), baseElement)));
+                IsParaphraseOfBase(symbol, declaration, element.Text, Prose(element.Text), baseElement, BaseWords(baseElement))));
         });
     }
 
@@ -123,11 +140,8 @@ internal static class InheritedDocs
     /// An implementation doc that adds a fact ("Deletes only temporary entries", "resets on Clear") is documentation, not slop.
     /// </summary>
     private static bool IsParaphraseOfBase(
-        ISymbol symbol, RedundantDocAnalyzer.KnownWords declaration, string content, string prose, string baseRaw)
+        ISymbol symbol, RedundantDocAnalyzer.KnownWords declaration, string content, string prose, string baseRaw, HashSet<string> baseWords)
     {
-        var baseWords = new HashSet<string>(StringComparer.Ordinal);
-        AddWords(baseWords, baseRaw);
-
         foreach (Match cref in Cref.Matches(content))
         {
             var target = LastName(cref.Groups[1].Value);
@@ -141,13 +155,13 @@ internal static class InheritedDocs
         foreach (var compound in WordTokenizer.CompoundIdentifiers(prose))
         {
             if (baseRaw.IndexOf(compound, StringComparison.OrdinalIgnoreCase) < 0
-                && !RedundantDocAnalyzer.MatchesAnyIdentifier(declaration.RawIdentifiers, compound))
+                && !declaration.MatchesIdentifier(compound))
                 return false;
         }
 
         foreach (var number in WordTokenizer.Numbers(prose))
         {
-            if (!baseWords.Contains(number) && !declaration.Numbers.Contains(number))
+            if (!baseWords.Contains(number) && !declaration.KnowsNumber(number))
                 return false;
         }
 
@@ -158,7 +172,7 @@ internal static class InheritedDocs
                 continue;
 
             // "true for YAML" on a bool override narrows the base's contract: true/false are free only on a fresh doc.
-            if (!declaration.Known.Contains(stem) || BoolWords.Contains(stem))
+            if (!declaration.Knows(stem) || BoolWords.Contains(stem))
                 return false;
         }
 
@@ -233,7 +247,7 @@ internal static class InheritedDocs
         foreach (var word in WordTokenizer.Words(WordTokenizer.NormalizeText(prose)))
         {
             var stem = WordTokenizer.Stem(word);
-            if (!WordTokenizer.BaseFillerWords.Contains(stem))
+            if (!WordTokenizer.IsFiller(stem))
                 target.Add(stem);
         }
 

@@ -16,7 +16,7 @@ public sealed class FakeAsyncAnalyzer : DiagnosticAnalyzer
     private static readonly DiagnosticDescriptor Rule = new(
         DiagnosticId,
         title: "Fake async: every await is an already-completed task",
-        messageFormat: "This async {0} only awaits already-completed tasks; drop 'async' and return the value or task directly",
+        messageFormat: "This async {0} only awaits already-completed tasks. Removing 'async' can change when and where exceptions surface.",
         category: "Chaff.Async",
         defaultSeverity: DiagnosticSeverity.Info,
         isEnabledByDefault: true,
@@ -34,7 +34,7 @@ public sealed class FakeAsyncAnalyzer : DiagnosticAnalyzer
         context.RegisterCompilationStartAction(start =>
         {
             var types = new TaskTypes(start.Compilation);
-            if (types.Task is null)
+            if (types.Task is null && types.ValueTask is null && types.GenericValueTask is null)
                 return;
 
             start.RegisterSyntaxNodeAction(
@@ -51,17 +51,16 @@ public sealed class FakeAsyncAnalyzer : DiagnosticAnalyzer
     {
         public TaskTypes(Compilation compilation)
         {
-            Task = compilation.GetTypeByMetadataName("System.Threading.Tasks.Task");
-            GenericTask = compilation.GetTypeByMetadataName("System.Threading.Tasks.Task`1");
-            ValueTask = compilation.GetTypeByMetadataName("System.Threading.Tasks.ValueTask");
-            GenericValueTask = compilation.GetTypeByMetadataName("System.Threading.Tasks.ValueTask`1");
-            ConfigureAwaitOptions = compilation.GetTypeByMetadataName("System.Threading.Tasks.ConfigureAwaitOptions");
-            ForceYieldingValue = ConfigureAwaitOptions?.GetMembers("ForceYielding")
-                .OfType<IFieldSymbol>()
-                .FirstOrDefault(f => f.HasConstantValue && f.ConstantValue is not null)
-                ?.ConstantValue is { } value
-                ? System.Convert.ToInt64(value, System.Globalization.CultureInfo.InvariantCulture)
-                : 4L;
+            Task = TrivialAsyncPassthroughAnalyzer.GetReferencedType(compilation, "System.Threading.Tasks.Task");
+            GenericTask = TrivialAsyncPassthroughAnalyzer.GetReferencedType(compilation, "System.Threading.Tasks.Task`1");
+            ValueTask = TrivialAsyncPassthroughAnalyzer.GetReferencedType(compilation, "System.Threading.Tasks.ValueTask");
+            GenericValueTask = TrivialAsyncPassthroughAnalyzer.GetReferencedType(compilation, "System.Threading.Tasks.ValueTask`1");
+            ConfigureAwaitOptions = TrivialAsyncPassthroughAnalyzer.GetReferencedType(compilation, "System.Threading.Tasks.ConfigureAwaitOptions");
+            ForceYieldingValue = ConfigureAwaitOptions is { TypeKind: TypeKind.Enum, EnumUnderlyingType.SpecialType: SpecialType.System_Int32 }
+                && ConfigureAwaitOptions.GetMembers("ForceYielding").OfType<IFieldSymbol>().FirstOrDefault()?.ConstantValue is int value
+                && value != 0
+                ? value
+                : null;
         }
 
         public INamedTypeSymbol? Task { get; }
@@ -69,7 +68,7 @@ public sealed class FakeAsyncAnalyzer : DiagnosticAnalyzer
         public INamedTypeSymbol? ValueTask { get; }
         public INamedTypeSymbol? GenericValueTask { get; }
         public INamedTypeSymbol? ConfigureAwaitOptions { get; }
-        public long ForceYieldingValue { get; }
+        public int? ForceYieldingValue { get; }
 
         public bool IsTaskOrValueTask(ITypeSymbol? type) =>
             type is not null
@@ -79,35 +78,43 @@ public sealed class FakeAsyncAnalyzer : DiagnosticAnalyzer
             type is not null
             && (SymbolEqualityComparer.Default.Equals(type, ValueTask)
                 || SymbolEqualityComparer.Default.Equals(type.OriginalDefinition, GenericValueTask));
+
+        public bool IsConfigureAwaitMethod(IMethodSymbol method) =>
+            method is { MethodKind: MethodKind.Ordinary, IsStatic: false }
+            && (IsTaskOrValueTask(method.ContainingType) || IsAnyValueTask(method.ContainingType)
+                || SymbolEqualityComparer.Default.Equals(method.ContainingType.OriginalDefinition, GenericTask));
     }
 
     private static void Analyze(SyntaxNodeAnalysisContext context, TaskTypes types)
     {
         SyntaxToken asyncKeyword;
+        SyntaxToken lambdaArrow = default;
         SyntaxNode? body;
         string kind;
         switch (context.Node)
         {
             case MethodDeclarationSyntax method:
                 asyncKeyword = method.Modifiers.FirstOrDefault(m => m.IsKind(SyntaxKind.AsyncKeyword));
-                body = (SyntaxNode?)method.Body ?? method.ExpressionBody?.Expression;
+                body = (SyntaxNode?)method.Body ?? method.ExpressionBody;
                 kind = $"method '{method.Identifier.ValueText}'";
                 break;
             case LocalFunctionStatementSyntax local:
                 asyncKeyword = local.Modifiers.FirstOrDefault(m => m.IsKind(SyntaxKind.AsyncKeyword));
-                body = (SyntaxNode?)local.Body ?? local.ExpressionBody?.Expression;
+                body = (SyntaxNode?)local.Body ?? local.ExpressionBody;
                 kind = $"local function '{local.Identifier.ValueText}'";
                 break;
             case AnonymousFunctionExpressionSyntax function:
                 asyncKeyword = function.AsyncKeyword;
                 body = function.Body;
+                if (function is LambdaExpressionSyntax lambda)
+                    lambdaArrow = lambda.ArrowToken;
                 kind = function is AnonymousMethodExpressionSyntax ? "anonymous method" : "lambda";
                 break;
             default:
                 return;
         }
 
-        if (!asyncKeyword.IsKind(SyntaxKind.AsyncKeyword) || body is null || HasDisabledCode(body))
+        if (!asyncKeyword.IsKind(SyntaxKind.AsyncKeyword) || body is null || TrivialAsyncPassthroughAnalyzer.HasInactiveBody(body, lambdaArrow))
             return;
 
         // Syntax first: every await (outside nested functions) must look like a completed task, and nothing may make
@@ -142,15 +149,12 @@ public sealed class FakeAsyncAnalyzer : DiagnosticAnalyzer
                 return;
         }
 
-        if (context.Node is MethodDeclarationSyntax declaration && awaits.Count == 1 && ReportedBySlop0003(declaration, model, types, context))
+        if (context.Node is MethodDeclarationSyntax declaration && awaits.Count == 1
+            && TrivialAsyncPassthroughAnalyzer.GetPassthroughMethod(declaration, model, types.Task, types.GenericTask, context.CancellationToken) is not null)
             return;
 
         context.ReportDiagnostic(Diagnostic.Create(Rule, asyncKeyword.GetLocation(), kind));
     }
-
-    // Code under an inactive #if may hold the real await another target framework or configuration needs.
-    private static bool HasDisabledCode(SyntaxNode body) =>
-        body.ContainsDirectives && body.DescendantTrivia().Any(trivia => trivia.IsKind(SyntaxKind.DisabledTextTrivia));
 
     private static ExpressionSyntax Unwrap(ExpressionSyntax expression)
     {
@@ -258,42 +262,19 @@ public sealed class FakeAsyncAnalyzer : DiagnosticAnalyzer
         System.Threading.CancellationToken cancellationToken)
     {
         if (invocation.ArgumentList.Arguments.Count != 1
-            || model.GetSymbolInfo(invocation, cancellationToken).Symbol is not IMethodSymbol { Parameters.Length: 1 } method)
+            || model.GetSymbolInfo(invocation, cancellationToken).Symbol is not IMethodSymbol { Parameters.Length: 1 } method
+            || !types.IsConfigureAwaitMethod(method))
             return false;
 
         var parameterType = method.Parameters[0].Type;
         if (parameterType.SpecialType == SpecialType.System_Boolean)
             return true;
 
-        if (types.ConfigureAwaitOptions is null
+        if (types.ForceYieldingValue is not int forceYielding
             || !SymbolEqualityComparer.Default.Equals(parameterType, types.ConfigureAwaitOptions))
             return false;
 
         var constant = model.GetConstantValue(invocation.ArgumentList.Arguments[0].Expression, cancellationToken);
-        if (!constant.HasValue || constant.Value is null)
-            return false;
-
-        var flags = System.Convert.ToInt64(constant.Value, System.Globalization.CultureInfo.InvariantCulture);
-        return (flags & types.ForceYieldingValue) == 0;
-    }
-
-    /// <summary>SLOP0003 already reports a method whose whole body is one await of exactly its Task return type.</summary>
-    private static bool ReportedBySlop0003(MethodDeclarationSyntax method, SemanticModel model, TaskTypes types, SyntaxNodeAnalysisContext context)
-    {
-        if (!TrivialAsyncPassthroughAnalyzer.TryGetSingleAwait(method, out var single, out var isReturnStatement)
-            || model.GetDeclaredSymbol(method, context.CancellationToken) is not { } symbol)
-            return false;
-
-        var returnType = symbol.ReturnType;
-        var isNonGenericTask = SymbolEqualityComparer.Default.Equals(returnType, types.Task);
-        var isGenericTask = types.GenericTask is not null
-            && SymbolEqualityComparer.Default.Equals(returnType.OriginalDefinition, types.GenericTask);
-        if (!isNonGenericTask && !isGenericTask || isNonGenericTask && isReturnStatement)
-            return false;
-
-        var awaited = model.GetTypeInfo(single.Expression, context.CancellationToken).Type;
-        return awaited is not null
-            && awaited.TypeKind != TypeKind.Error
-            && SymbolEqualityComparer.IncludeNullability.Equals(awaited, returnType);
+        return constant.HasValue && constant.Value is int flags && (flags & forceYielding) == 0;
     }
 }

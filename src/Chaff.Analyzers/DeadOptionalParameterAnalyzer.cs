@@ -37,7 +37,13 @@ public sealed class DeadOptionalParameterAnalyzer : DiagnosticAnalyzer
 
     private static void OnCompilationStart(CompilationStartAnalysisContext context)
     {
+        // Only a private or internal method with a default can be reported. Without one, skip the callbacks for every
+        // invocation in the build, which are most of this analyzer's cost.
+        if (!HasCandidateMethod(context.Compilation.Assembly.GlobalNamespace, context.CancellationToken))
+            return;
+
         var cancellationTokenType = context.Compilation.GetTypeByMetadataName("System.Threading.CancellationToken");
+        var assembly = context.Compilation.Assembly;
 
         // With InternalsVisibleTo a friend assembly can call `internal` methods, and its call sites are invisible here.
         var privateOnly = HasInternalsVisibleTo(context.Compilation.Assembly);
@@ -47,11 +53,13 @@ public sealed class DeadOptionalParameterAnalyzer : DiagnosticAnalyzer
         // A dynamically bound call may use an optional argument without an invocation target.
         var dynamicNames = new ConcurrentDictionary<string, byte>(StringComparer.Ordinal);
 
-        // Every invocation in the build lands here: reject methods with no defaults first, and check eligibility
-        // (an AllInterfaces scan) once per method, not once per call.
+        // Every invocation in the build lands here. Only this assembly's methods can be eligible, and most calls go to
+        // other assemblies; then reject methods with no defaults, and check eligibility (an AllInterfaces scan) once
+        // per method, not once per call.
         var eligibility = new ConcurrentDictionary<IMethodSymbol, bool>(SymbolEqualityComparer.Default);
         bool IsCandidateTarget(IMethodSymbol target) =>
-            target.Parameters.Any(p => p.HasExplicitDefaultValue)
+            SymbolEqualityComparer.Default.Equals(target.ContainingAssembly, assembly)
+            && target.Parameters.Any(p => p.HasExplicitDefaultValue)
             && eligibility.GetOrAdd(target, m => IsEligibleMethod(m, privateOnly));
 
         context.RegisterOperationAction(
@@ -61,10 +69,9 @@ public sealed class DeadOptionalParameterAnalyzer : DiagnosticAnalyzer
         context.RegisterSymbolAction(ctx =>
         {
             var method = (IMethodSymbol)ctx.Symbol;
-            if (!IsEligibleMethod(method, privateOnly))
-                return;
-
-            if (!method.Parameters.Any(p => IsEligibleOptionalParameter(p, cancellationTokenType)))
+            if (!method.Parameters.Any(p => p.HasExplicitDefaultValue)
+                || !IsEligibleMethod(method, privateOnly)
+                || !method.Parameters.Any(p => IsEligibleOptionalParameter(p, cancellationTokenType)))
                 return;
 
             eligibleMethods.Add(method);
@@ -131,6 +138,31 @@ public sealed class DeadOptionalParameterAnalyzer : DiagnosticAnalyzer
         });
     }
 
+    /// <summary>
+    /// Whether <paramref name="container"/> declares an ordinary private or internal method with a default parameter value:
+    /// every method <see cref="IsEligibleMethod"/> accepts and that has an eligible optional parameter is one.
+    /// </summary>
+    private static bool HasCandidateMethod(INamespaceOrTypeSymbol container, CancellationToken cancellationToken)
+    {
+        foreach (var member in container.GetMembers())
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (member is INamespaceOrTypeSymbol nested)
+            {
+                if (HasCandidateMethod(nested, cancellationToken))
+                    return true;
+            }
+            else if (member is IMethodSymbol { MethodKind: MethodKind.Ordinary, IsImplicitlyDeclared: false } method
+                && method.DeclaredAccessibility is Accessibility.Private or Accessibility.Internal
+                && method.Parameters.Any(p => p.HasExplicitDefaultValue))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private static bool CanDropOptionalPrefix(
         ImmutableArray<IParameterSymbol> parameters,
         int index,
@@ -164,7 +196,7 @@ public sealed class DeadOptionalParameterAnalyzer : DiagnosticAnalyzer
     private static bool HasInternalsVisibleTo(IAssemblySymbol assembly) =>
         assembly.GetAttributes().Any(a =>
             a.AttributeClass is { Name: "InternalsVisibleToAttribute" } attr
-            && attr.ContainingNamespace?.ToDisplayString() == "System.Runtime.CompilerServices");
+            && SymbolNames.IsNamespace(attr.ContainingNamespace, "System.Runtime.CompilerServices"));
 
     private static bool IsEligibleMethod(IMethodSymbol method, bool privateOnly)
     {
@@ -232,7 +264,7 @@ public sealed class DeadOptionalParameterAnalyzer : DiagnosticAnalyzer
             var attrClass = attr.AttributeClass;
             if (attrClass is not null
                 && attrClass.Name.StartsWith("Caller", StringComparison.Ordinal)
-                && string.Equals(attrClass.ContainingNamespace?.ToDisplayString(), "System.Runtime.CompilerServices", StringComparison.Ordinal))
+                && SymbolNames.IsNamespace(attrClass.ContainingNamespace, "System.Runtime.CompilerServices"))
             {
                 return false;
             }
@@ -288,16 +320,18 @@ public sealed class DeadOptionalParameterAnalyzer : DiagnosticAnalyzer
 
         private static bool MatchesDefaultValue(IOperation value, object? explicitDefault)
         {
-            while (value is IConversionOperation { IsImplicit: true } conversion)
-                value = conversion.Operand;
+            // Stripping conversions turns a boxed or lifted default(int) into the null
+            // default of object or int?. Only compare values in the parameter's domain.
+            if (value.ConstantValue.HasValue)
+                return Equals(value.ConstantValue.Value, explicitDefault);
 
-            if (value is IDefaultValueOperation)
-                return IsZeroOrNull(explicitDefault);
+            if (value is IConversionOperation { OperatorMethod: null, Type: INamedTypeSymbol target } lift
+                && target.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T
+                && SymbolEqualityComparer.Default.Equals(target.TypeArguments[0], lift.Operand.Type))
+                return explicitDefault is not null && lift.Operand.ConstantValue.HasValue
+                    && Equals(lift.Operand.ConstantValue.Value, explicitDefault);
 
-            if (!value.ConstantValue.HasValue)
-                return false;
-
-            return ConstantEquals(value.ConstantValue.Value, explicitDefault);
+            return value is IDefaultValueOperation && IsZeroOrNull(explicitDefault);
         }
 
         private static bool IsZeroOrNull(object? value) => value switch
@@ -318,29 +352,5 @@ public sealed class DeadOptionalParameterAnalyzer : DiagnosticAnalyzer
             decimal v => v == 0m,
             _ => false,
         };
-
-        private static bool ConstantEquals(object? a, object? b)
-        {
-            if (Equals(a, b))
-                return true;
-
-            if (a is null || b is null)
-                return false;
-
-            if (a is IConvertible && b is IConvertible && a is not string && b is not string)
-            {
-                try
-                {
-                    return Convert.ToDecimal(a, System.Globalization.CultureInfo.InvariantCulture)
-                        == Convert.ToDecimal(b, System.Globalization.CultureInfo.InvariantCulture);
-                }
-                catch
-                {
-                    return false;
-                }
-            }
-
-            return false;
-        }
     }
 }

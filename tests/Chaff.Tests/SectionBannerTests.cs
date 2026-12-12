@@ -95,6 +95,10 @@ public class SectionBannerTests
             // ===== Table =====
             public void Table() { }
 
+            public int Row; // === Table fields ===
+                            // | Name | Value |
+            public int Value;
+
             /* --- A block comment is not a // banner --- */
             public void Block() { }
 

@@ -37,7 +37,7 @@ public sealed class RestatingCommentAnalyzer : DiagnosticAnalyzer
         defaultSeverity: DiagnosticSeverity.Info,
         isEnabledByDefault: true,
         helpLinkUri: HelpLinks.For(AaaDiagnosticId),
-        description: "A standalone `// Arrange`, `// Act` or `// Assert` label. Separate from SLOP0006 because many teams keep these on purpose.");
+        description: "A `// Arrange`, `// Act` or `// Assert` label, alone or before text after a `-`, `:` or dash. Separate from SLOP0006 because many teams keep these on purpose.");
 
     private static readonly DiagnosticDescriptor RegionRule = new(
         RegionDiagnosticId,
@@ -53,8 +53,17 @@ public sealed class RestatingCommentAnalyzer : DiagnosticAnalyzer
 
     private const RegexOptions Options = RegexOptions.Compiled | RegexOptions.CultureInvariant;
 
+    // One to three phases joined by `/`, `&` or `and`: "Arrange", "Act & Assert", "Act and Assert".
+    private const string AaaLabel = @"(?:arrange|act|assert)(?:(?:\s*[/&]\s*|\s+and\s+)(?:arrange|act|assert)){0,2}";
+
     private static readonly Regex AaaScaffold = new(
-        @"^(?:arrange|act|assert)(?:\s*[/&]\s*(?:arrange|act|assert))?\s*[.:]?\s*$",
+        $@"^{AaaLabel}\s*[.:]?\s*$",
+        Options | RegexOptions.IgnoreCase);
+
+    // "Act - get the count", "Arrange: create user", "Assert — no rows": a label, then a separator, then text.
+    // A hyphen needs a space beside it, so "act-like" is not a label; "Assert that x" has no separator and is prose.
+    private static readonly Regex AaaLabelWithText = new(
+        $@"^(?<label>{AaaLabel})(?:\s*[:\u2013\u2014]|\s*-\s|\s+-)\s*\S",
         Options | RegexOptions.IgnoreCase);
 
     private static readonly Regex DividerBanner = new(
@@ -70,9 +79,8 @@ public sealed class RestatingCommentAnalyzer : DiagnosticAnalyzer
         @"==|->|\[|\b(?:floor|ceil(?:ing)?|round|min|max|abs|sqrt|pow|log|exp|mod)\s*\(|[\w)]\s*[+*/%^]\s*[\w(]|[\w)]\s+-\s+[\w(]",
         Options | RegexOptions.IgnoreCase);
 
-    private static readonly Regex Whitespace = new(@"\s+", Options);
-
-    private static readonly Regex FrameText = new(@"\b(?:copyright|licen[cs]e[ds]?)\b", Options | RegexOptions.IgnoreCase);
+    // The first characters of a `//` comment and of a directive.
+    private static readonly char[] TriviaStarts = { '/', '#' };
 
     private static readonly ImmutableHashSet<string> MeaningfulWords = ImmutableHashSet.Create(
         StringComparer.Ordinal,
@@ -92,76 +100,124 @@ public sealed class RestatingCommentAnalyzer : DiagnosticAnalyzer
     private static void AnalyzeTree(SyntaxTreeAnalysisContext context)
     {
         var root = context.Tree.GetRoot(context.CancellationToken);
-        var reportedSpans = new HashSet<int>();
+        var text = context.Tree.GetText(context.CancellationToken).ToString();
 
         // Scaffold trivia anywhere in the tree (#region/#endregion, standalone AAA comments, ASCII dividers), and
-        // comments restating the statement below them.
-        foreach (var trivia in root.DescendantTrivia(descendIntoTrivia: true))
+        // comments restating the statement below them. Every `//` comment starts with "//" and every directive with
+        // "#", so look up the trivia at those characters instead of walking every node and trivia of the tree.
+        var i = text.IndexOfAny(TriviaStarts);
+        while (i >= 0)
         {
-            if (trivia.IsKind(SyntaxKind.RegionDirectiveTrivia) || trivia.IsKind(SyntaxKind.EndRegionDirectiveTrivia))
+            var next = i + 1;
+            var isComment = text[i] == '/';
+            if (!isComment || (next < text.Length && text[next] == '/'))
             {
-                if (reportedSpans.Add(trivia.SpanStart))
+                // Outer trivia first: looking inside a doc comment would build its XML, which holds no comment or directive.
+                var trivia = root.FindTrivia(i);
+                if (trivia.IsKind(SyntaxKind.SingleLineDocumentationCommentTrivia) || trivia.IsKind(SyntaxKind.MultiLineDocumentationCommentTrivia))
                 {
-                    var kind = trivia.IsKind(SyntaxKind.RegionDirectiveTrivia) ? "#region" : "#endregion";
-                    var location = trivia.GetStructure() is DirectiveTriviaSyntax dir
-                        ? Location.Create(context.Tree, dir.Span)
-                        : trivia.GetLocation();
-                    context.ReportDiagnostic(Diagnostic.Create(
-                        RegionRule,
-                        location,
-                        $"Remove '{kind}' scaffold directive"));
+                    next = trivia.Span.End;
                 }
-
-                continue;
+                else if (trivia.HasStructure)
+                {
+                    // A directive or skipped tokens: the comment or directive sits inside it.
+                    if (isComment)
+                        next = AnalyzeCommentAt(context, root.FindTrivia(i, findInsideTrivia: true), i);
+                    else
+                        AnalyzeDirective(context, root.FindToken(i, findInsideTrivia: true), i);
+                }
+                else if (isComment)
+                {
+                    next = AnalyzeCommentAt(context, trivia, i);
+                }
             }
 
-            if (!trivia.IsKind(SyntaxKind.SingleLineCommentTrivia))
-                continue;
+            i = next < text.Length ? text.IndexOfAny(TriviaStarts, next) : -1;
+        }
+    }
 
-            var raw = trivia.ToString();
-            if (IsDocComment(raw))
-                continue;
+    /// <summary>Analyzes <paramref name="trivia"/> if it is the `//` comment at <paramref name="position"/>; returns where to scan next.</summary>
+    private static int AnalyzeCommentAt(SyntaxTreeAnalysisContext context, SyntaxTrivia trivia, int position)
+    {
+        if (trivia.IsKind(SyntaxKind.SingleLineCommentTrivia) && trivia.SpanStart == position)
+            AnalyzeComment(context, trivia);
 
-            var body = raw.Substring(2).Trim();
-            if (body.Length == 0)
-                continue;
+        // A trivia without structure (a comment, disabled text, a doc comment's `///`) holds no other trivia.
+        return !trivia.HasStructure && trivia.Span.End > position + 1 ? trivia.Span.End : position + 1;
+    }
 
-            if (IsDividerBanner(body))
-            {
-                if (!FramesLicenseOrDiagram(trivia) && reportedSpans.Add(trivia.SpanStart))
-                {
-                    context.ReportDiagnostic(Diagnostic.Create(
-                        RestatingRule,
-                        trivia.GetLocation(),
-                        "Remove ASCII divider banner comment"));
-                }
+    private static void AnalyzeDirective(SyntaxTreeAnalysisContext context, SyntaxToken token, int position)
+    {
+        if (!token.IsKind(SyntaxKind.HashToken) || token.SpanStart != position)
+            return;
 
-                continue;
-            }
+        var kind = token.Parent switch
+        {
+            RegionDirectiveTriviaSyntax => "#region",
+            EndRegionDirectiveTriviaSyntax => "#endregion",
+            _ => null,
+        };
+        if (kind is null)
+            return;
 
-            if (AaaScaffold.IsMatch(body) && IsStandaloneAaaComment(trivia))
-            {
-                if (reportedSpans.Add(trivia.SpanStart))
-                {
-                    context.ReportDiagnostic(Diagnostic.Create(
-                        AaaRule,
-                        trivia.GetLocation(),
-                        $"Remove standalone '// {body}' scaffold comment"));
-                }
+        context.ReportDiagnostic(Diagnostic.Create(
+            RegionRule,
+            Location.Create(context.Tree, token.Parent!.Span),
+            $"Remove '{kind}' scaffold directive"));
+    }
 
-                continue;
-            }
+    private static void AnalyzeComment(SyntaxTreeAnalysisContext context, SyntaxTrivia trivia)
+    {
+        var raw = trivia.ToString();
+        if (IsDocComment(raw))
+            return;
 
-            // A `//` comment directly before a statement, restating that statement.
-            if (RestatesOwningStatement(trivia, body) && reportedSpans.Add(trivia.SpanStart))
+        var body = raw.Substring(2).Trim();
+        if (body.Length == 0)
+            return;
+
+        if (IsDividerBanner(body))
+        {
+            if (!SectionBannerAnalyzer.InExemptBlock(trivia))
             {
                 context.ReportDiagnostic(Diagnostic.Create(
                     RestatingRule,
                     trivia.GetLocation(),
-                    "Comment only restates the following statement"));
+                    "Remove ASCII divider banner comment"));
             }
+
+            return;
         }
 
+        if (SectionBannerAnalyzer.IsBanner(trivia, raw, out _))
+            return;
+
+        if (AaaScaffold.IsMatch(body) && IsStandaloneAaaComment(trivia))
+        {
+            context.ReportDiagnostic(Diagnostic.Create(
+                AaaRule,
+                trivia.GetLocation(),
+                $"Remove standalone '// {body}' scaffold comment"));
+            return;
+        }
+
+        if (AaaLabelWithText.Match(body) is { Success: true } labelled && IsStandaloneAaaComment(trivia))
+        {
+            context.ReportDiagnostic(Diagnostic.Create(
+                AaaRule,
+                trivia.GetLocation(),
+                $"Remove the '{labelled.Groups["label"].Value}' scaffold label; keep the rest only if it says what the code does not"));
+            return;
+        }
+
+        // A `//` comment directly before a statement, restating that statement.
+        if (RestatesOwningStatement(trivia, body))
+        {
+            context.ReportDiagnostic(Diagnostic.Create(
+                RestatingRule,
+                trivia.GetLocation(),
+                "Comment only restates the following statement"));
+        }
     }
 
     /// <summary>
@@ -171,7 +227,7 @@ public sealed class RestatingCommentAnalyzer : DiagnosticAnalyzer
     private static IEnumerable<StatementSyntax> OwningStatements(SyntaxTrivia comment)
     {
         var token = comment.Token;
-        if (!token.LeadingTrivia.Contains(comment))
+        if (!IsLeading(comment))
             yield break;
 
         var owners = new List<StatementSyntax>();
@@ -196,11 +252,30 @@ public sealed class RestatingCommentAnalyzer : DiagnosticAnalyzer
 
     private static bool RestatesOwningStatement(SyntaxTrivia comment, string body)
     {
-        // "// PetaPoco", "// SByte": a one-token label is low value, but not a restatement.
-        if (Whitespace.Split(body).Length < 2)
+        // "// PetaPoco", "// SByte": a one-token label is low value, but not a restatement. The body is trimmed.
+        if (!ContainsWhitespace(body))
             return false;
 
         if (DirectiveOrMarker.IsMatch(body) || WordTokenizer.ContainsRouteOrUrl(body) || Notation.IsMatch(body))
+            return false;
+
+        // The checks on the comment alone come first: most comments fail them, and they need no statement.
+        var normalized = WordTokenizer.NormalizeText(body);
+        var stems = new List<string>();
+        var nonFillerCount = 0;
+        foreach (var word in WordTokenizer.Words(normalized))
+        {
+            if (MeaningfulWords.Contains(word.ToLowerInvariant()))
+                return false;
+
+            var stem = WordTokenizer.Stem(word);
+            stems.Add(stem);
+            if (!WordTokenizer.IsFiller(stem))
+                nonFillerCount++;
+        }
+
+        // "// passengers", "// Journey": a one-word label is low value, but not a restatement.
+        if (nonFillerCount < 2)
             return false;
 
         foreach (var statement in OwningStatements(comment))
@@ -208,12 +283,26 @@ public sealed class RestatingCommentAnalyzer : DiagnosticAnalyzer
             if (FindSingleDirectComment(statement.GetLeadingTrivia()) is not { } direct || direct != comment)
                 continue;
 
-            if (!IsSectionHeading(statement) && RestatesStatement(body, statement))
+            if (!IsSectionHeading(statement) && RestatesStatement(normalized, stems, statement))
                 return true;
         }
 
         return false;
     }
+
+    private static bool ContainsWhitespace(string text)
+    {
+        foreach (var ch in text)
+        {
+            if (char.IsWhiteSpace(ch))
+                return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>Leading trivia ends before its token starts; trailing trivia starts after it ends.</summary>
+    private static bool IsLeading(SyntaxTrivia trivia) => trivia.SpanStart < trivia.Token.SpanStart;
 
     private static bool IsDocComment(string raw) =>
         raw.StartsWith("///", StringComparison.Ordinal) && !raw.StartsWith("////", StringComparison.Ordinal);
@@ -233,57 +322,7 @@ public sealed class RestatingCommentAnalyzer : DiagnosticAnalyzer
         return symbolCount >= 4;
     }
 
-    /// <summary>
-    /// A divider in a comment block that holds a copyright or license notice, or an ASCII diagram
-    /// (lines starting with <c>|</c> or <c>+-</c>), is part of that frame or drawing.
-    /// </summary>
-    private static bool FramesLicenseOrDiagram(SyntaxTrivia divider)
-    {
-        var token = divider.Token;
-        var list = token.LeadingTrivia.Contains(divider) ? token.LeadingTrivia : token.TrailingTrivia;
-        var index = list.IndexOf(divider);
-        if (index < 0)
-            return false;
-
-        foreach (var direction in new[] { -1, 1 })
-        {
-            var eols = 0;
-            for (var i = index + direction; i >= 0 && i < list.Count; i += direction)
-            {
-                var trivia = list[i];
-                if (trivia.IsKind(SyntaxKind.WhitespaceTrivia))
-                    continue;
-                if (trivia.IsKind(SyntaxKind.EndOfLineTrivia))
-                {
-                    if (++eols > 1)
-                        break;
-                    continue;
-                }
-
-                if (!trivia.IsKind(SyntaxKind.SingleLineCommentTrivia) && !trivia.IsKind(SyntaxKind.MultiLineCommentTrivia))
-                    break;
-
-                eols = 0;
-                var text = trivia.ToString();
-                if (FrameText.IsMatch(text))
-                    return true;
-
-                var line = trivia.IsKind(SyntaxKind.SingleLineCommentTrivia) ? text.TrimStart('/').Trim() : "";
-                if (line.StartsWith("|", StringComparison.Ordinal) || line.StartsWith("+-", StringComparison.Ordinal))
-                    return true;
-            }
-        }
-
-        return false;
-    }
-
-    private static bool IsStandaloneAaaComment(SyntaxTrivia trivia)
-    {
-        var token = trivia.Token;
-        var list = token.LeadingTrivia;
-        var idx = list.IndexOf(trivia);
-        return idx >= 0;
-    }
+    private static bool IsStandaloneAaaComment(SyntaxTrivia trivia) => IsLeading(trivia);
 
     private static SyntaxTrivia? FindSingleDirectComment(SyntaxTriviaList list)
     {
@@ -347,11 +386,13 @@ public sealed class RestatingCommentAnalyzer : DiagnosticAnalyzer
         return false;
     }
 
-    private static bool RestatesStatement(string body, StatementSyntax statement)
+    /// <summary>
+    /// The statement-dependent half of the check: every compound identifier, number and word stem of the comment
+    /// appears in the statement (or is filler). The comment's own checks ran in <see cref="RestatesOwningStatement"/>.
+    /// </summary>
+    private static bool RestatesStatement(string normalized, List<string> stems, StatementSyntax statement)
     {
-        var normalized = WordTokenizer.NormalizeText(body);
-
-        var known = new HashSet<string>(WordTokenizer.BaseFillerWords, StringComparer.Ordinal);
+        var known = new HashSet<string>(StringComparer.Ordinal);
         var knownNumbers = new HashSet<string>(StringComparer.Ordinal);
         var rawIdentifiers = new List<string>();
 
@@ -369,23 +410,13 @@ public sealed class RestatingCommentAnalyzer : DiagnosticAnalyzer
                 return false;
         }
 
-        var nonFillerCount = 0;
-        foreach (var word in WordTokenizer.Words(normalized))
+        foreach (var stem in stems)
         {
-            var lower = word.ToLowerInvariant();
-            if (MeaningfulWords.Contains(lower))
+            if (!WordTokenizer.IsFiller(stem) && !known.Contains(stem))
                 return false;
-
-            var stemmed = WordTokenizer.Stem(word);
-            if (!known.Contains(stemmed))
-                return false;
-
-            if (!WordTokenizer.BaseFillerWords.Contains(stemmed))
-                nonFillerCount++;
         }
 
-        // "// passengers", "// Journey": a one-word label is low value, but not a restatement.
-        return nonFillerCount >= 2;
+        return true;
     }
 
     /// <summary>A comment above a compound statement with a multi-statement body labels the body, not the header.</summary>
