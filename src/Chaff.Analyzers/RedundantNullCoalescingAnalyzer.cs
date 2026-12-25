@@ -15,6 +15,8 @@ public sealed class RedundantNullCoalescingAnalyzer : DiagnosticAnalyzer
     // Recursion limit when proving a local non-null through the values assigned to it.
     private const int MaxProofDepth = 4;
 
+    private const string NoForgiving = "; do not substitute '!'";
+
     private static readonly DiagnosticDescriptor Rule = new(
         DiagnosticId,
         title: "Redundant null-coalescing or conditional access",
@@ -73,7 +75,7 @@ public sealed class RedundantNullCoalescingAnalyzer : DiagnosticAnalyzer
                 context.ReportDiagnostic(Diagnostic.Create(
                     Rule,
                     coalesce.GetLocation(),
-                    "Expression is already non-null; remove redundant '?.' and '??'"));
+                    "Expression is already non-null; remove redundant '?.' and '??'" + NoForgiving));
             }
 
             return;
@@ -89,7 +91,9 @@ public sealed class RedundantNullCoalescingAnalyzer : DiagnosticAnalyzer
         context.ReportDiagnostic(Diagnostic.Create(
             Rule,
             coalesce.GetLocation(),
-            "Expression is never null here; remove redundant '??'"));
+            coalesce.Left.IsKind(SyntaxKind.AddExpression)
+                ? "'??' never applies here: '+' binds tighter than '??'; check operator precedence before removing it"
+                : "Expression is never null here; remove redundant '??'" + NoForgiving));
     }
 
     private static void AnalyzeConditionalAccess(SyntaxNodeAnalysisContext context)
@@ -113,7 +117,7 @@ public sealed class RedundantNullCoalescingAnalyzer : DiagnosticAnalyzer
         context.ReportDiagnostic(Diagnostic.Create(
             Rule,
             conditionalAccess.OperatorToken.GetLocation(),
-            "Expression is never null here; replace '?.' with '.'"));
+            "Expression is never null here; replace '?.' with '.'" + NoForgiving));
     }
 
     private static bool SameType(ITypeSymbol? a, ITypeSymbol? b) =>

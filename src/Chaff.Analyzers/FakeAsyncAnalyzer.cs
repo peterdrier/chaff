@@ -21,8 +21,8 @@ public sealed class FakeAsyncAnalyzer : DiagnosticAnalyzer
         defaultSeverity: DiagnosticSeverity.Info,
         isEnabledByDefault: true,
         helpLinkUri: HelpLinks.For(DiagnosticId),
-        description: "An async method, local function or lambda whose every await is Task.CompletedTask, ValueTask.CompletedTask, " +
-            "Task.FromResult, ValueTask.FromResult, default(ValueTask) or new ValueTask(...). Async iterators are left alone. " +
+        description: "An async method or local function whose every await is Task.CompletedTask, ValueTask.CompletedTask, " +
+            "Task.FromResult, ValueTask.FromResult, default(ValueTask) or new ValueTask(...). Async iterators, lambdas and anonymous methods are left alone. " +
             "There is no fix: dropping async changes when exceptions surface.");
 
     public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; } = ImmutableArray.Create(Rule);
@@ -40,10 +40,7 @@ public sealed class FakeAsyncAnalyzer : DiagnosticAnalyzer
             start.RegisterSyntaxNodeAction(
                 node => Analyze(node, types),
                 SyntaxKind.MethodDeclaration,
-                SyntaxKind.LocalFunctionStatement,
-                SyntaxKind.ParenthesizedLambdaExpression,
-                SyntaxKind.SimpleLambdaExpression,
-                SyntaxKind.AnonymousMethodExpression);
+                SyntaxKind.LocalFunctionStatement);
         });
     }
 
@@ -88,7 +85,6 @@ public sealed class FakeAsyncAnalyzer : DiagnosticAnalyzer
     private static void Analyze(SyntaxNodeAnalysisContext context, TaskTypes types)
     {
         SyntaxToken asyncKeyword;
-        SyntaxToken lambdaArrow = default;
         SyntaxNode? body;
         string kind;
         switch (context.Node)
@@ -103,18 +99,11 @@ public sealed class FakeAsyncAnalyzer : DiagnosticAnalyzer
                 body = (SyntaxNode?)local.Body ?? local.ExpressionBody;
                 kind = $"local function '{local.Identifier.ValueText}'";
                 break;
-            case AnonymousFunctionExpressionSyntax function:
-                asyncKeyword = function.AsyncKeyword;
-                body = function.Body;
-                if (function is LambdaExpressionSyntax lambda)
-                    lambdaArrow = lambda.ArrowToken;
-                kind = function is AnonymousMethodExpressionSyntax ? "anonymous method" : "lambda";
-                break;
             default:
                 return;
         }
 
-        if (!asyncKeyword.IsKind(SyntaxKind.AsyncKeyword) || body is null || TrivialAsyncPassthroughAnalyzer.HasInactiveBody(body, lambdaArrow))
+        if (!asyncKeyword.IsKind(SyntaxKind.AsyncKeyword) || body is null || TrivialAsyncPassthroughAnalyzer.HasInactiveBody(body))
             return;
 
         // Syntax first: every await (outside nested functions) must look like a completed task, and nothing may make

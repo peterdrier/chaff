@@ -17,7 +17,7 @@ public sealed class PartialTypeAcrossFilesAnalyzer : DiagnosticAnalyzer
     private static readonly DiagnosticDescriptor Rule = new(
         DiagnosticId,
         title: "Hand-written partial type is split across multiple files",
-        messageFormat: "'{0}' is declared across {1} hand-written files; keep a hand-written type in one file or extract a separate type",
+        messageFormat: "'{0}' spans {1} hand-written files; move a responsibility into its own type. Merging or renaming files leaves the type too large.",
         category: "Chaff.Structure",
         defaultSeverity: DiagnosticSeverity.Info,
         isEnabledByDefault: true,

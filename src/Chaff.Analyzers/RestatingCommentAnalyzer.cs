@@ -163,7 +163,7 @@ public sealed class RestatingCommentAnalyzer : DiagnosticAnalyzer
         context.ReportDiagnostic(Diagnostic.Create(
             RegionRule,
             Location.Create(context.Tree, token.Parent!.Span),
-            $"Remove '{kind}' scaffold directive"));
+            $"'{kind}' folds code out of sight; delete the pair, or move the group into its own type. Do not replace it with a comment."));
     }
 
     private static void AnalyzeComment(SyntaxTreeAnalysisContext context, SyntaxTrivia trivia)
@@ -183,7 +183,7 @@ public sealed class RestatingCommentAnalyzer : DiagnosticAnalyzer
                 context.ReportDiagnostic(Diagnostic.Create(
                     RestatingRule,
                     trivia.GetLocation(),
-                    "Remove ASCII divider banner comment"));
+                    "Divider comment adds nothing; delete it and the label it frames"));
             }
 
             return;
@@ -197,7 +197,7 @@ public sealed class RestatingCommentAnalyzer : DiagnosticAnalyzer
             context.ReportDiagnostic(Diagnostic.Create(
                 AaaRule,
                 trivia.GetLocation(),
-                $"Remove standalone '// {body}' scaffold comment"));
+                $"'// {body}' only labels a test phase; delete the line (a blank line separates phases). Do not expand or rename it."));
             return;
         }
 
@@ -206,7 +206,7 @@ public sealed class RestatingCommentAnalyzer : DiagnosticAnalyzer
             context.ReportDiagnostic(Diagnostic.Create(
                 AaaRule,
                 trivia.GetLocation(),
-                $"Remove the '{labelled.Groups["label"].Value}' scaffold label; keep the rest only if it says what the code does not"));
+                $"Delete the '{labelled.Groups["label"].Value}' scaffold label, do not rename it; keep the rest only if it says what the code does not"));
             return;
         }
 
@@ -216,7 +216,7 @@ public sealed class RestatingCommentAnalyzer : DiagnosticAnalyzer
             context.ReportDiagnostic(Diagnostic.Create(
                 RestatingRule,
                 trivia.GetLocation(),
-                "Comment only restates the following statement"));
+                "Comment repeats the statement below; delete it, or say why. Do not reword it."));
         }
     }
 

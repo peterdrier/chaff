@@ -124,7 +124,7 @@ public sealed class DeadOptionalParameterAnalyzer : DiagnosticAnalyzer
                         ctx.ReportDiagnostic(Diagnostic.Create(
                             Rule,
                             param.Locations[0],
-                            $"Optional parameter '{param.Name}' of '{method.Name}' is never passed a value other than its default; remove the dead parameter"));
+                            $"Optional parameter '{param.Name}' of '{method.Name}' only ever gets its default; remove it and use that value inside the method"));
                     }
                     else if (!usage.WasOmitted(i) && CanDropOptionalPrefix(parameters, i, usage, cancellationTokenType))
                     {

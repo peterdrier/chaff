@@ -154,13 +154,8 @@ public sealed class TrivialAsyncPassthroughAnalyzer : DiagnosticAnalyzer
         return false;
     }
 
-    internal static bool HasInactiveBody(SyntaxNode body, SyntaxToken lambdaArrow = default)
-    {
-        if (lambdaArrow.ContainsDirectives && lambdaArrow.LeadingTrivia.Any(trivia => MarksInactiveBody(trivia, body.Span.End)))
-            return true;
-
-        return body.ContainsDirectives && body.DescendantTrivia().Any(trivia => MarksInactiveBody(trivia, body.Span.End));
-    }
+    internal static bool HasInactiveBody(SyntaxNode body) =>
+        body.ContainsDirectives && body.DescendantTrivia().Any(trivia => MarksInactiveBody(trivia, body.Span.End));
 
     // With two whole bodies, an inactive later alternative can belong to trivia on the next token after this body.
     // Follow the active branch's directives so the result does not depend on which #if branch was selected.

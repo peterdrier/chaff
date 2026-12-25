@@ -18,7 +18,7 @@ public sealed class JoinedCauseMessageAnalyzer : DiagnosticAnalyzer
     private static readonly DiagnosticDescriptor Rule = new(
         DiagnosticId,
         title: "Failure message joins multiple causes with 'or'",
-        messageFormat: "Failure message joins causes with '{0}'; report the specific cause that actually failed",
+        messageFormat: "Failure message joins causes with '{0}'; check each separately and report the one that failed. Do not just drop the cause.",
         category: "Chaff.Messages",
         defaultSeverity: DiagnosticSeverity.Info,
         isEnabledByDefault: true,

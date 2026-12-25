@@ -145,6 +145,26 @@ public class NameLengthTests
         """).RunAsync();
 
     [Fact]
+    public Task TestNamesWithoutUnderscores_AreJudgedForAnd() => Test(
+        Stubs + """
+        public class Tests
+        {
+            [Fact]
+            public void [|LoadAndSaveRoundTrips|]() { }
+
+            [Fact]
+            public void [|SaveOrderWritesRowAndSendsMail|]() { }
+
+            // A noun that doubles as a verb, in a name that does not open with one.
+            [Fact]
+            public void LocationCorrectAddressWithPortAndHash() { }
+
+            [Fact]
+            public void SaveOrderKeepsNameAndAddress() { }
+        }
+        """).RunAsync();
+
+    [Fact]
     public Task TestMessagesNameTheShape()
     {
         var test = Test(Stubs + """

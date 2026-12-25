@@ -39,6 +39,16 @@ public class EmptyCatchAllTests
 
                 // An empty statement is still an empty body.
                 try { stop(); } [|catch|] { ; }
+
+                // A bare return or a discarded exception handles nothing.
+                try { stop(); } [|catch|] { return; }
+                try { stop(); } [|catch|] (Exception ex) { _ = ex; }
+                try { stop(); } [|catch|] (Exception ex) { _ = ex; return; }
+
+                // An always-true filter filters nothing; SystemException is nearly everything.
+                try { stop(); } [|catch|] when (true) { }
+                try { stop(); } [|catch|] (Exception) when (true) { }
+                try { stop(); } [|catch|] (SystemException) { }
             }
         }
         """).RunAsync();
@@ -88,9 +98,38 @@ public class EmptyCatchAllTests
         #endif
                 }
 
+                // A commented return or discard explains the swallow.
+                try { stop(); } catch { return; /* shutting down */ }
+                try { stop(); } catch (Exception ex) { _ = ex; // observed
+                }
+
+                // These do something.
+                try { stop(); } catch (Exception) { _ = Environment.TickCount; }
+                try { stop(); } catch (Exception ex) { var _ = 0; _ = ex.HResult; }
+                Exception last = null;
+                try { stop(); } catch (Exception ex) { last = ex; }
+
                 // A statement handles it.
                 try { stop(); } catch { Console.WriteLine("stop failed"); }
                 try { stop(); } catch (Exception) { throw; }
+            }
+        }
+        """).RunAsync();
+
+    [Fact]
+    public Task ReturningAValueOrStoringInARealUnderscore_IsKept() => Test(
+        """
+        using System;
+
+        public class Listener
+        {
+            private Exception _;
+
+            public bool Stop(Action stop)
+            {
+                try { stop(); } catch { return false; }
+                try { stop(); } catch (Exception ex) { _ = ex; }
+                return true;
             }
         }
         """).RunAsync();

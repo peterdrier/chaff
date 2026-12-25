@@ -56,9 +56,9 @@ A preset is a `.globalconfig` at `global_level = -100`, so any `.editorconfig` o
 | [SLOP0012](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0012.md) | Comments | None | `// Arrange` / `// Act` / `// Assert` labels, alone or before text (`// Act - …`) |
 | [SLOP0013](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0013.md) | Comments | None | `#region` / `#endregion`. **Off by default**, opt in |
 | [SLOP0014](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0014.md) | Logging | None | A `catch` that only logs the exception, with no runtime context, and rethrows. **Off by default**, opt in |
-| [SLOP0015](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0015.md) | ErrorHandling | None | An empty, uncommented `catch { }` or `catch (Exception) { }` with no `when` filter |
+| [SLOP0015](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0015.md) | ErrorHandling | None | An uncommented catch-all that is empty, or only returns or discards the exception |
 | [SLOP0016](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0016.md) | Comments | None | A titled section banner such as `// ── Helpers ──` or `// === Validation ===` |
-| [SLOP0017](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0017.md) | Async | **None** (it would change when exceptions surface) | An `async` method or lambda whose every `await` is an already-completed task (`await Task.CompletedTask`) |
+| [SLOP0017](https://github.com/peterdrier/chaff/blob/main/docs/rules/SLOP0017.md) | Async | **None** (it would change when exceptions surface) | An `async` method or local function whose every `await` is an already-completed task (`await Task.CompletedTask`) |
 
 Every rule reports at `suggestion` (`Info`) severity, except SLOP0013 (regions) and SLOP0014 (log-and-rethrow), which are off until you enable them. Both describe habits some teams keep on purpose. Raise or silence rules, and tune limits, in `.editorconfig`:
 

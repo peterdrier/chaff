@@ -47,12 +47,12 @@ public class FakeAsyncTests
 
             public {|#4:async|} Task StopAsync() => await Task.CompletedTask.ConfigureAwait(false);
 
-            public {|#10:async|} Task NonYieldingOptionsAsync() =>
+            public {|#7:async|} Task NonYieldingOptionsAsync() =>
                 await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.None);
 
-            public {|#11:async|} Task<int> ConfiguredGenericTaskAsync() => await Task.FromResult(1).ConfigureAwait(true);
+            public {|#8:async|} Task<int> ConfiguredGenericTaskAsync() => await Task.FromResult(1).ConfigureAwait(true);
 
-            public {|#12:async|} ValueTask<int> ConfiguredGenericValueTaskAsync() => await ValueTask.FromResult(1).ConfigureAwait(false);
+            public {|#9:async|} ValueTask<int> ConfiguredGenericValueTaskAsync() => await ValueTask.FromResult(1).ConfigureAwait(false);
 
             public {|#5:async|} void OnClick(object sender, EventArgs e)
             {
@@ -67,10 +67,6 @@ public class FakeAsyncTests
                     Console.WriteLine("local");
                     await Task.CompletedTask;
                 }
-
-                Func<Task> lambda = {|#7:async|} () => { Console.WriteLine("lambda"); await Task.CompletedTask; };
-                Func<int, Task<int>> simple = {|#8:async|} x => await Task.FromResult(x);
-                Func<Task> anonymous = {|#9:async|} delegate { await Task.CompletedTask; };
                 _ = LocalAsync();
             }
         }
@@ -82,12 +78,9 @@ public class FakeAsyncTests
         Expected(4, "method 'StopAsync'"),
         Expected(5, "method 'OnClick'"),
         Expected(6, "local function 'LocalAsync'"),
-        Expected(7, "lambda"),
-        Expected(8, "lambda"),
-        Expected(9, "anonymous method"),
-        Expected(10, "method 'NonYieldingOptionsAsync'"),
-        Expected(11, "method 'ConfiguredGenericTaskAsync'"),
-        Expected(12, "method 'ConfiguredGenericValueTaskAsync'")).RunAsync();
+        Expected(7, "method 'NonYieldingOptionsAsync'"),
+        Expected(8, "method 'ConfiguredGenericTaskAsync'"),
+        Expected(9, "method 'ConfiguredGenericValueTaskAsync'")).RunAsync();
 
     [Fact]
     public Task ConfigureAwaitOutsideFramework_IsKept() => Test(
@@ -122,6 +115,24 @@ public class FakeAsyncTests
         }
         """,
         Expected(0, "method 'RunAsync'")).RunAsync();
+
+    // A delegate often has to be Task-returning and faked, above all in tests.
+    [Fact]
+    public Task LambdasAndAnonymousMethods_AreKept() => Test(
+        """
+        using System;
+        using System.Threading.Tasks;
+
+        public class Channel
+        {
+            public void Locals()
+            {
+                Func<Task> lambda = async () => { Console.WriteLine("lambda"); await Task.CompletedTask; };
+                Func<int, Task<int>> simple = async x => await Task.FromResult(x);
+                Func<Task> anonymous = async delegate { await Task.CompletedTask; };
+            }
+        }
+        """).RunAsync();
 
     [Fact]
     public Task RealAwaitsIteratorsAndSlop0003Shapes_AreKept() => Test(
