@@ -15,7 +15,7 @@ public sealed class LogAndRethrowAnalyzer : DiagnosticAnalyzer
     private static readonly DiagnosticDescriptor Rule = new(
         DiagnosticId,
         title: "Catch block only logs the exception and rethrows it",
-        messageFormat: "This catch only logs '{0}' and rethrows it, adding no runtime context; whoever finally handles it logs it again",
+        messageFormat: "This catch only logs '{0}' and rethrows, so it is logged twice; delete this catch, or log identifiers only this level knows",
         category: "Chaff.Logging",
         defaultSeverity: DiagnosticSeverity.Info,
         // Off by default: a log-and-rethrow is sometimes kept on purpose, for a breakpoint or a stack trace at this level.

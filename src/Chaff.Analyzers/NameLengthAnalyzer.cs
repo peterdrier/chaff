@@ -18,7 +18,7 @@ public sealed class NameLengthAnalyzer : DiagnosticAnalyzer
     private static readonly DiagnosticDescriptor Rule = new(
         DiagnosticId,
         title: "Method or test name is too long or joins actions with 'And'",
-        messageFormat: "{0} name '{1}' {2}; keep names concise and focused on a single action or rule",
+        messageFormat: "{0} name '{1}' {2}; name one behaviour, and split it if it does two. Rewording or abbreviating is not a fix.",
         category: "Chaff.Naming",
         defaultSeverity: DiagnosticSeverity.Info,
         isEnabledByDefault: true,
@@ -39,13 +39,15 @@ public sealed class NameLengthAnalyzer : DiagnosticAnalyzer
         "Acquire", "Replace", "Append", "Collect", "Schedule", "Queue", "Wrap", "Unwrap", "Encrypt", "Decrypt",
         "Serialize", "Deserialize", "Compress", "Decompress", "Hash", "Sign", "Resolve", "Refund", "Charge", "Pay");
 
-    // Test names read as sentences (Load_Valid_ReturnsAndLogs, saves_and_returns_id): any case, and third-person forms.
-    private static readonly ImmutableHashSet<string> TestVerbs = Verbs.Concat(new[]
-    {
+    private static readonly ImmutableHashSet<string> ThirdPersonVerbs = ImmutableHashSet.Create(
+        StringComparer.OrdinalIgnoreCase,
         "Returns", "Throws", "Saves", "Calls", "Updates", "Creates", "Sets", "Sends", "Logs", "Clears", "Adds",
         "Removes", "Deletes", "Writes", "Reads", "Checks", "Fails", "Skips", "Ignores", "Uses", "Applies", "Handles",
-        "Parses", "Converts", "Formats", "Publishes", "Emits", "Raises", "Validates", "Verifies", "Ensures", "Cancels",
-    }).ToImmutableHashSet(StringComparer.OrdinalIgnoreCase);
+        "Parses", "Converts", "Formats", "Publishes", "Emits", "Raises", "Validates", "Verifies", "Ensures", "Cancels");
+
+    // Test names read as sentences (Load_Valid_ReturnsAndLogs, saves_and_returns_id): any case, and third-person forms.
+    private static readonly ImmutableHashSet<string> TestVerbs =
+        Verbs.Concat(ThirdPersonVerbs).ToImmutableHashSet(StringComparer.OrdinalIgnoreCase);
 
     private static readonly ImmutableHashSet<string> TestAttributes = ImmutableHashSet.Create(
         StringComparer.Ordinal,
@@ -181,11 +183,15 @@ public sealed class NameLengthAnalyzer : DiagnosticAnalyzer
         var skipsMethodUnderTest = parts.Length is 2 or 3 && parts.All(p => p.Length > 0 && char.IsUpper(p[0]));
         var words = Words(skipsMethodUnderTest ? name.Substring(parts[0].Length + 1) : name);
 
-        // 'And' is judged after the first segment only: that segment names the method or the subject under test.
-        var sentence = parts.Length > 1 ? Words(name.Substring(parts[0].Length + 1)) : new List<string>();
+        // 'And' is judged after the first segment, which names the method or the subject under test. A name without
+        // underscores is all one sentence, but nouns double as verbs there ("PortAndHash"): the word after 'And' must be
+        // third-person ("AndSends"), or the name must itself open with a verb (LoadAndSave).
+        var sentence = parts.Length > 1 ? Words(name.Substring(parts[0].Length + 1)) : words;
+        var baseVerbCounts = parts.Length > 1 || (words.Count > 0 && TestVerbs.Contains(words[0]));
         for (var i = 0; i + 1 < sentence.Count; i++)
         {
-            if (string.Equals(sentence[i], "And", StringComparison.OrdinalIgnoreCase) && TestVerbs.Contains(sentence[i + 1]))
+            if (string.Equals(sentence[i], "And", StringComparison.OrdinalIgnoreCase)
+                && (baseVerbCounts ? TestVerbs : ThirdPersonVerbs).Contains(sentence[i + 1]))
                 return $"joins two actions with '{sentence[i]}{(char.IsUpper(sentence[i][0]) ? "" : "_")}{sentence[i + 1]}'";
         }
 

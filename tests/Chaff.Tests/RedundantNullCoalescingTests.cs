@@ -985,6 +985,33 @@ public class RedundantNullCoalescingTests
         }
         """).RunAsync();
 
+    // `a + b ?? c` is `(a + b) ?? c`: deleting the '??' would keep the bug.
+    [Fact]
+    public Task CoalesceOverConcatenation_WarnsAboutPrecedence()
+    {
+        var test = Test("""
+            #nullable enable
+            public class Tool
+            {
+                public string Show(double? ms)
+                {
+                    var bare = {|#0:ms?.ToString() + "ms" ?? "N/A"|};
+                    var grouped = {|#1:(ms?.ToString() + "ms") ?? "N/A"|};
+                    return bare + grouped;
+                }
+            }
+            """);
+        test.ExpectedDiagnostics.Add(Expected(0).WithArguments(
+            "'??' never applies here: '+' binds tighter than '??'; check operator precedence before removing it"));
+        test.ExpectedDiagnostics.Add(Expected(1).WithArguments(
+            "Expression is never null here; remove redundant '??'; do not substitute '!'"));
+        return test.RunAsync();
+
+        static DiagnosticResult Expected(int location) =>
+            new DiagnosticResult(RedundantNullCoalescingAnalyzer.DiagnosticId, Microsoft.CodeAnalysis.DiagnosticSeverity.Info)
+                .WithLocation(location);
+    }
+
     private static CSharpCodeFixTest<RedundantNullCoalescingAnalyzer, EmptyCodeFixProvider, DefaultVerifier> Test(string source) =>
         new() { TestCode = source };
 }

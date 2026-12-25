@@ -14,7 +14,7 @@ public sealed class SectionBannerAnalyzer : DiagnosticAnalyzer
     private static readonly DiagnosticDescriptor Rule = new(
         DiagnosticId,
         title: "Titled section banner comment",
-        messageFormat: "Section banner '{0}' is a #region in comment form; structure the code with types and methods instead",
+        messageFormat: "Banner '{0}' groups code by comment; delete it, or move the group into its own type. A plain comment is the same banner.",
         category: "Chaff.Comments",
         defaultSeverity: DiagnosticSeverity.Info,
         isEnabledByDefault: true,

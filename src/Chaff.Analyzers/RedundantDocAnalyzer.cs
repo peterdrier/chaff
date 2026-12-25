@@ -17,7 +17,7 @@ public sealed class RedundantDocAnalyzer : DiagnosticAnalyzer
     private static readonly DiagnosticDescriptor Rule = new(
         DiagnosticId,
         title: "XML doc element only restates the declaration",
-        messageFormat: "The <{0}> of '{1}' says nothing the declaration does not",
+        messageFormat: "The <{0}> of '{1}' only repeats the declaration; delete it, or state what the code cannot show (units, meaning, null case). Rewording is not a fix.",
         category: "Chaff.Comments",
         defaultSeverity: DiagnosticSeverity.Info,
         isEnabledByDefault: true,

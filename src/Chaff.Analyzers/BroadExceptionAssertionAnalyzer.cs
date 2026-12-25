@@ -16,7 +16,7 @@ public sealed class BroadExceptionAssertionAnalyzer : DiagnosticAnalyzer
     private static readonly DiagnosticDescriptor Rule = new(
         DiagnosticId,
         title: "Type-only throw assertion on a broad exception",
-        messageFormat: "Throw assertion only checks broad exception type '{0}'; {1}",
+        messageFormat: "Throw assertion only checks broad exception type '{0}'; {1}. Capturing the exception without checking it proves nothing.",
         category: "Chaff.Testing",
         defaultSeverity: DiagnosticSeverity.Info,
         isEnabledByDefault: true,

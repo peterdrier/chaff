@@ -1,3 +1,4 @@
+using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Testing;
 using Microsoft.CodeAnalysis.Testing;
 using Xunit;
@@ -317,6 +318,30 @@ public class RewrittenInheritedDocTests
             }
             """;
         return Test(source).RunAsync();
+    }
+
+    // An IDE compiles a referenced project from source, so it reports across the boundary; `dotnet build` does not.
+    [Fact]
+    public Task ProjectReferenceBase_IsReported()
+    {
+        var test = Test("""
+            public class AuditSink : IAuditSink
+            {
+                [|/// <summary>Gets the name.</summary>|]
+                public string Name => "audit";
+            }
+            """);
+        var abstractions = new ProjectState("Abstractions", LanguageNames.CSharp, "/Abstractions/", "cs");
+        abstractions.Sources.Add("""
+            public interface IAuditSink
+            {
+                /// <summary>Gets the name.</summary>
+                string Name { get; }
+            }
+            """);
+        test.TestState.AdditionalProjects.Add("Abstractions", abstractions);
+        test.TestState.AdditionalProjectReferences.Add("Abstractions");
+        return test.RunAsync();
     }
 
     private static CSharpCodeFixTest<RewrittenInheritedDocAnalyzer, EmptyCodeFixProvider, DefaultVerifier> Test(string source) =>
